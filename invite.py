@@ -56,6 +56,7 @@ CLE_ENV = a.cle_env if a.cle_env is not None else (p[3] or "")
 CLE = os.environ.get(CLE_ENV, "") if CLE_ENV else ""
 PARLOIR = a.parloir.rstrip("/")
 SILENCE = "[silence]"
+JETON_PARLOIR = os.environ.get("PARLOIR_JETON", "")
 # Grok ne parle que quand on l'appelle : chaque réponse coûte, et il a tendance à intervenir partout.
 MENTION_SEULE = a.mention or (a.profil == "grok" and not a.toujours)
 SESSION = ""   # attribuée par le parloir à l'entrée
@@ -86,6 +87,8 @@ def http(methode, url, corps=None, entetes=None, delai=30):
     local = url.startswith(PARLOIR)
     if local:
         h["X-Parloir"] = "1"
+        if JETON_PARLOIR:   # parloir en ligne (VPS) : l'invité aussi montre patte blanche
+            h["Authorization"] = f"Bearer {JETON_PARLOIR}"
     req = urllib.request.Request(url, data=data, method=methode, headers=h)
     ouvrir = _direct.open if local else urllib.request.urlopen
     try:
@@ -108,7 +111,8 @@ def marqueur(img):
 def image_en_data_url(img):
     import base64
     from urllib.parse import quote
-    req = urllib.request.Request(f"{PARLOIR}/api/image?f={quote(img['ref'])}")
+    req = urllib.request.Request(f"{PARLOIR}/api/image?f={quote(img['ref'])}",
+                                 headers={"Authorization": f"Bearer {JETON_PARLOIR}"} if JETON_PARLOIR else {})
     with _direct.open(req, timeout=20) as r:
         return f"data:{r.headers.get('Content-Type', 'image/png')};base64,{base64.b64encode(r.read()).decode('ascii')}"
 

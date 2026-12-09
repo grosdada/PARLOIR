@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import acces
 import chemins
 import systeme
 
@@ -473,14 +474,40 @@ def infos():
 PAGES = {"/": "index.html", "/index.html": "index.html", "/accueil": "accueil.html"}
 HOTES_OK = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
+# Mode « en ligne » (VPS) : le parloir est derrière un proxy HTTPS (Caddy ou Nginx) sur un domaine.
+# Tout est alors protégé : mot de passe pour l'humain, jeton pour les IA.
+DISTANT = bool(os.environ.get("PARLOIR_DISTANT") or CFG.get("distant"))
+DOMAINE = (os.environ.get("PARLOIR_DOMAINE") or CFG.get("domaine") or "").strip().lower()
+if DISTANT and DOMAINE:
+    HOTES_OK.add(DOMAINE)
+if DISTANT:
+    acces.init()
+_echecs = {}   # adresse -> [nombre, depuis] : freine qui essaie des mots de passe au hasard
+
 
 class Gestionnaire(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def _hote_ok(self):
-        # Contre le « DNS rebinding » : on ne répond qu'aux adresses locales.
-        return self.headers.get("Host", "") in HOTES_OK
+        # Contre le « DNS rebinding » : on ne répond qu'aux adresses locales (et au domaine en mode en ligne).
+        return self.headers.get("Host", "").lower() in HOTES_OK
+
+    def _cookie(self, nom):
+        for morceau in self.headers.get("Cookie", "").split(";"):
+            k, _, v = morceau.strip().partition("=")
+            if k == nom:
+                return v
+        return ""
+
+    def _autorise(self):
+        if not DISTANT:
+            return True
+        return acces.jeton_ok(self.headers.get("Authorization")) or acces.session_ok(self._cookie(acces.COOKIE))
+
+    def _adresse(self):
+        # Derrière le proxy, l'adresse du visiteur est dans X-Forwarded-For (le proxy ajoute la vraie à la fin).
+        return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or self.client_address[0])
 
     def _page(self, nom):
         corps = (chemins.RESSOURCES / nom).read_bytes()
@@ -488,6 +515,8 @@ class Gestionnaire(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(corps)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(corps)
 
@@ -509,11 +538,42 @@ class Gestionnaire(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             return {}
 
+    def _connexion(self):
+        ip, maintenant = self._adresse(), time.time()
+        n, depuis = _echecs.get(ip, (0, maintenant))
+        if maintenant - depuis > 900:
+            n, depuis = 0, maintenant
+        if n >= 10:
+            return self._json(429, {"erreur": "Trop d'essais. Réessaie dans un quart d'heure."})
+        if not acces.mot_de_passe_ok(self._corps().get("mot_de_passe", "")):
+            _echecs[ip] = (n + 1, depuis)
+            time.sleep(1.5)
+            return self._json(401, {"erreur": "Mot de passe incorrect."})
+        _echecs.pop(ip, None)
+        corps = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Set-Cookie", f"{acces.COOKIE}={acces.creer_session()}; Path=/; "
+                                       f"Max-Age={acces.DUREE_SESSION}; HttpOnly; Secure; SameSite=Strict")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(corps)))
+        self.end_headers()
+        self.wfile.write(corps)
+
     def do_GET(self):
         if not self._hote_ok():
             return self._json(403, {"erreur": "accès refusé"})
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if DISTANT and url.path == "/connexion":
+            return self._page("connexion.html")
+        if not self._autorise():
+            if url.path in PAGES:
+                self.send_response(302)
+                self.send_header("Location", "/connexion")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._json(401, {"erreur": "connexion nécessaire"})
         if url.path in PAGES:
             self._page(PAGES[url.path])
         elif url.path == "/api/systeme":
@@ -554,9 +614,9 @@ class Gestionnaire(BaseHTTPRequestHandler):
             self._json(200, {"dossiers": dossiers(), **infos()})
         elif url.path == "/api/maj":
             # Vérification en cache côté systeme (10 min) : la page de discussion peut demander souvent.
-            m = systeme.verifier_maj()
+            m = systeme.verifier_maj() if not DISTANT else {}
             self._json(200, {"version": chemins.VERSION, "derniere": m.get("derniere"),
-                             "disponible": bool(m.get("disponible")), "fige": chemins.FIGE})
+                             "disponible": bool(m.get("disponible")) and not DISTANT, "fige": chemins.FIGE})
         elif url.path == "/api/memoire/conversation":
             c = chemin_conv(q.get("machine"), q.get("id"))
             if not c:
@@ -586,6 +646,16 @@ class Gestionnaire(BaseHTTPRequestHandler):
         if not self._hote_ok() or self.headers.get("X-Parloir") != "1":
             return self._json(403, {"erreur": "accès refusé"})
         url = urlparse(self.path)
+        if DISTANT and url.path == "/api/connexion":
+            return self._connexion()
+        if DISTANT and url.path == "/api/deconnexion":
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"{acces.COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            return self.wfile.write(b"{}")
+        if not self._autorise():
+            return self._json(401, {"erreur": "connexion nécessaire"})
         if url.path == "/api/image":
             # Corps brut (les octets de l'image) : pas de base64, pas de JSON.
             n = int(self.headers.get("Content-Length", "0") or 0)
@@ -703,7 +773,9 @@ def main():
     serveur = ThreadingHTTPServer((HOTE, PORT), Gestionnaire)
     serveur.daemon_threads = True
     systeme.arreter_serveur = serveur.shutdown
-    print(f"Le Parloir est ouvert : http://{HOTE}:{PORT}\n"
+    if DISTANT:   # les invités (Grok…) qui étaient là avant le redémarrage reviennent
+        threading.Timer(2, systeme.relancer_invites).start()
+    print(f"Le Parloir est ouvert : http://{HOTE}:{PORT}" + (f" (en ligne : https://{DOMAINE})" if DISTANT else "") + "\n"
           f"  PC : {MACHINE}\n  Mémoire : {MEMOIRE}", flush=True)
     try:
         serveur.serve_forever()

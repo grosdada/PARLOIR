@@ -111,7 +111,14 @@ def etat():
         "version": chemins.VERSION,
         "fige": chemins.FIGE,
         "windows": chemins.WINDOWS,
-        "installe": bool(cfg.get("installe")) or (not chemins.FIGE and not os.environ.get("PARLOIR_DEMO_INSTALL")),
+        "installe": (bool(cfg.get("installe")) or serveur.DISTANT
+                     or (not chemins.FIGE and not os.environ.get("PARLOIR_DEMO_INSTALL"))),
+        # Sur le VPS : l'adresse et le jeton à recopier dans l'app de chaque PC.
+        "distant": serveur.DISTANT,
+        "domaine": serveur.DOMAINE if serveur.DISTANT else "",
+        "jeton": cfg.get("jeton", "") if serveur.DISTANT else "",
+        # Sur un PC : le Parloir en ligne auquel ses IA se branchent (le jeton n'est jamais renvoyé).
+        "en_ligne": {"adresse": (cfg.get("parloir_en_ligne") or {}).get("adresse", "")},
         "install": _install,
         "claude": bool(trouver("claude")),
         "codex": bool(trouver("codex")),
@@ -380,6 +387,9 @@ def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None, imag
         raise RuntimeError(f"Colle d'abord ta clé API {f['nom']}")
     arreter_invite(cle_fournisseur)
     e = chemins.env_propre()
+    import serveur
+    if serveur.DISTANT:   # sur le VPS, l'invité passe aussi par le contrôle d'accès
+        e["PARLOIR_JETON"] = cfg.get("jeton", "")
     if f["cle"]:
         e[f["cle"]] = cles[cle_fournisseur]
     args = [cle_fournisseur, "--modele", modeles.get(cle_fournisseur) or f["modele"],
@@ -597,7 +607,63 @@ def arreter_tout():
 
 # ---------- point d'entrée HTTP ----------
 
+def brancher_en_ligne(adresse, jeton):
+    """Sur un PC : les IA de ce PC (parloir-mcp) rejoignent le Parloir du VPS au lieu de celui du PC."""
+    adresse = str(adresse or "").strip().rstrip("/")
+    if not adresse:
+        cfg = chemins.lire_config()
+        cfg.pop("parloir_en_ligne", None)
+        chemins.CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "adresse": ""}
+    if "://" not in adresse:
+        adresse = "https://" + adresse
+    local = re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", adresse)
+    if not (adresse.startswith("https://") or local):
+        raise RuntimeError("L'adresse doit commencer par https://")
+    jeton = str(jeton or "").strip() or (chemins.lire_config().get("parloir_en_ligne") or {}).get("jeton", "")
+    if not jeton:
+        raise RuntimeError("Colle le jeton affiché sur la page Réglages du Parloir en ligne.")
+    req = urllib.request.Request(adresse + "/api/presence", headers={"Authorization": f"Bearer {jeton}"})
+    ouvreur = urllib.request.build_opener(urllib.request.ProxyHandler({})) if local else urllib.request.build_opener()
+    try:
+        with ouvreur.open(req, timeout=15) as r:
+            json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as x:
+        raise RuntimeError("Jeton refusé par le Parloir en ligne." if x.code == 401 else f"Le Parloir en ligne répond : erreur {x.code}")
+    except Exception as x:
+        raise RuntimeError(f"Impossible de joindre {adresse} : {x}")
+    chemins.ecrire_config({"parloir_en_ligne": {"adresse": adresse, "jeton": jeton}})
+    return {"ok": True, "adresse": adresse}
+
+
+def noter_invite_actif(cle_fournisseur, actif):
+    """Sur le VPS, les invités présents reviennent tout seuls après un redémarrage du serveur."""
+    import serveur
+    if not serveur.DISTANT or cle_fournisseur not in FOURNISSEURS:
+        return
+    actifs = set(chemins.lire_config().get("invites_actifs", []))
+    (actifs.add if actif else actifs.discard)(cle_fournisseur)
+    chemins.ecrire_config({"invites_actifs": sorted(actifs)})
+
+
+def relancer_invites():
+    for k in chemins.lire_config().get("invites_actifs", []):
+        try:
+            lancer_invite(k)
+        except Exception as e:
+            print(f"Invité {k} non relancé : {e}", flush=True)
+
+
+# Sur le VPS, seuls les invités par API ont du sens : pas d'installation, pas de fenêtres à ouvrir.
+ACTIONS_EN_LIGNE = {"inviter", "renvoyer"}
+
+
 def action(nom, d):
+    import serveur
+    if serveur.DISTANT and nom not in ACTIONS_EN_LIGNE:
+        raise RuntimeError("Pas disponible sur le Parloir en ligne : fais-le depuis l'app sur ton PC.")
+    if nom == "en_ligne":
+        return brancher_en_ligne(d.get("adresse"), d.get("jeton"))
     if nom == "installer":
         if _install["en_cours"]:
             return {"ok": True}
@@ -610,10 +676,13 @@ def action(nom, d):
     if nom == "lancer":
         return lancer_agent(d.get("ia", ""))
     if nom == "inviter":
-        return lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"), d.get("mention"), d.get("images"))
+        r = lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"), d.get("mention"), d.get("images"))
+        noter_invite_actif(d.get("fournisseur", ""), True)
+        return r
     if nom == "brancher_logiciel":
         return brancher_logiciel(d.get("logiciel", ""), d.get("nom"))
     if nom == "renvoyer":
+        noter_invite_actif(d.get("fournisseur", ""), False)
         return arreter_invite(d.get("fournisseur", ""))
     if nom == "memoire":
         return changer_memoire(d.get("chemin", ""), d.get("machine"))

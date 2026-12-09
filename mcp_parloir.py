@@ -24,7 +24,11 @@ import chemins
 
 ICI = chemins.ICI
 PORT = chemins.port()
-BASE = os.environ.get("PARLOIR_URL", f"http://127.0.0.1:{PORT}")
+# Parloir en ligne (VPS) réglé dans l'app : les IA de ce PC le rejoignent, avec le jeton.
+_EN_LIGNE = chemins.lire_config().get("parloir_en_ligne") or {}
+EN_LIGNE = bool(_EN_LIGNE.get("adresse")) and not os.environ.get("PARLOIR_URL")
+BASE = (os.environ.get("PARLOIR_URL") or _EN_LIGNE.get("adresse") or f"http://127.0.0.1:{PORT}").rstrip("/")
+JETON = os.environ.get("PARLOIR_JETON") or (_EN_LIGNE.get("jeton", "") if EN_LIGNE else "")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--nom", default=os.environ.get("PARLOIR_NOM", "Invité"),
@@ -138,18 +142,25 @@ OUTILS = [
 
 # ---------- accès HTTP au serveur ----------
 
-# Le parloir est local : on contourne tout proxy système.
-_ouvreur = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Parloir local : on contourne tout proxy système. En ligne : réglages réseau habituels du PC.
+_LOCAL = BASE.startswith(("http://127.0.0.1", "http://localhost"))
+_ouvreur = urllib.request.build_opener(urllib.request.ProxyHandler({})) if _LOCAL else urllib.request.build_opener()
+
+
+def entetes():
+    return {"X-Parloir": "1", **({"Authorization": f"Bearer {JETON}"} if JETON else {})}
 
 
 def http(methode, chemin, corps=None, delai=10):
     data = json.dumps(corps).encode("utf-8") if corps is not None else None
     req = urllib.request.Request(BASE + chemin, data=data, method=methode,
-                                 headers={"Content-Type": "application/json", "X-Parloir": "1"})
+                                 headers={"Content-Type": "application/json", **entetes()})
     try:
         with _ouvreur.open(req, timeout=delai) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return {"erreur": "Le Parloir en ligne refuse le jeton : recolle-le dans l'app (carte « Parloir en ligne »)."}
         try:
             return json.loads(e.read().decode("utf-8"))
         except Exception:
@@ -167,6 +178,8 @@ def serveur_pret():
 def assurer_serveur():
     if serveur_pret():
         return
+    if not _LOCAL:
+        raise RuntimeError(f"Le Parloir en ligne ({BASE}) ne répond pas. Vérifie la connexion Internet ou le serveur.")
     if chemins.FIGE:
         # parloir-mcp.exe : le serveur, c'est Parloir.exe (même dossier), lancé sans fenêtre.
         exe = Path(sys.executable).with_name("Parloir.exe")
@@ -184,12 +197,27 @@ def assurer_serveur():
 
 
 def chemin_image(img):
-    return Path(MEMOIRE[0]) / img["ref"] if MEMOIRE[0] else None
+    """Chemin sur ce PC. En ligne, l'image est sur le VPS : on la télécharge une fois dans un cache local."""
+    if _LOCAL and not EN_LIGNE:
+        return Path(MEMOIRE[0]) / img["ref"] if MEMOIRE[0] else None
+    from urllib.parse import quote
+    cache = chemins.DONNEES / "images-en-ligne" / img["ref"]
+    if not cache.exists():
+        try:
+            req = urllib.request.Request(f"{BASE}/api/image?f={quote(img['ref'])}", headers=entetes())
+            with _ouvreur.open(req, timeout=30) as r:
+                octets = r.read()
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_bytes(octets)
+        except Exception:
+            return None
+    return cache
 
 
 def decrire_image(img):
     taille = f", {img['largeur']}×{img['hauteur']}" if img.get("largeur") else ""
-    return f"[image : {img.get('nom', 'image')}{taille} — fichier : {chemin_image(img)}]"
+    c = chemin_image(img)
+    return f"[image : {img.get('nom', 'image')}{taille} — " + (f"fichier : {c}]" if c else "fichier indisponible]")
 
 
 def blocs_images(msgs):

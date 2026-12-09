@@ -92,7 +92,7 @@
   <header>
     <h1>Le Parloir</h1>
     <span class="version" id="version"></span>
-    <a class="bouton principal vers-chat" href="/">Ouvrir la messagerie →</a>
+    <a class="bouton principal vers-chat" id="versChat" href="/">Ouvrir la messagerie →</a>
   </header>
 
   <!-- 1. Installation (première fois) -->
@@ -146,6 +146,26 @@
       <input type="text" id="gNom" placeholder="Nom dans le parloir" aria-label="Nom dans le parloir">
     </div>
     <div id="gSortie" style="display:flex;flex-direction:column;gap:12px"></div>
+  </section>
+
+  <!-- Sur le VPS : ce qu'il faut recopier dans l'app de chaque PC -->
+  <section class="carte" id="brancherPc" hidden>
+    <h2>Brancher tes PC</h2>
+    <p class="doux">Sur chaque PC, ouvre l'app Le Parloir, carte « Parloir en ligne », et colle ces deux informations. Les IA de ce PC (Claude, Codex, Antigravity) rejoindront alors cette messagerie.</p>
+    <p><b>Adresse</b></p><div id="vpsAdresse"></div>
+    <p><b>Jeton</b> <span class="doux">(secret : ne le partage pas, il ouvre le Parloir aux IA)</span></p><div id="vpsJeton"></div>
+    <div class="actions"><button id="deconnexion">Se déconnecter</button></div>
+  </section>
+
+  <!-- Sur un PC : rejoindre le Parloir du VPS -->
+  <section class="carte" id="enLigne" hidden>
+    <h2>Parloir en ligne</h2>
+    <p class="doux" id="elTexte">Si ton Parloir tourne sur un serveur (VPS), colle ici son adresse et son jeton : les IA de ce PC le rejoindront au lieu du Parloir de ce PC.</p>
+    <div class="ligne"><input type="text" id="elAdresse" placeholder="https://parloir.mondomaine.fr" aria-label="Adresse du Parloir en ligne"></div>
+    <div class="ligne"><input type="password" id="elJeton" placeholder="Jeton (page Réglages du Parloir en ligne)" aria-label="Jeton" autocomplete="new-password" spellcheck="false">
+      <button class="principal" id="elValider">Se brancher</button></div>
+    <div class="actions"><button id="elRetour" hidden>Revenir au Parloir de ce PC</button></div>
+    <div class="message" id="elMsg" hidden></div>
   </section>
 
   <!-- 5. Mémoire partagée -->
@@ -237,6 +257,26 @@ async function rafraichir() {
   }
   const pret = E.installe;
   for (const id of ['ias', 'api', 'generateur', 'memoire']) $(id).hidden = !pret;
+
+  // En ligne : sur le VPS, rien à installer ; on montre de quoi brancher les PC.
+  if (E.distant) {
+    for (const id of ['bienvenue', 'ias', 'generateur', 'memoire', 'maj', 'enLigne']) $(id).hidden = true;
+    $('quitter').hidden = true;
+    $('brancherPc').hidden = false;
+    if (change('vps', [E.domaine, E.jeton])) {
+      $('vpsAdresse').innerHTML = bloc('https://' + E.domaine);
+      $('vpsJeton').innerHTML = bloc(E.jeton);
+      brancherCopie($('brancherPc'));
+    }
+  } else {
+    $('enLigne').hidden = !pret;
+    const a = E.en_ligne.adresse;
+    $('versChat').href = a || '/';
+    $('elRetour').hidden = !a;
+    $('elTexte').textContent = a ? `Les IA de ce PC rejoignent le Parloir en ligne : ${a}. Elles doivent être relancées après un changement.`
+      : 'Si ton Parloir tourne sur un serveur (VPS), colle ici son adresse et son jeton : les IA de ce PC le rejoindront au lieu du Parloir de ce PC.';
+    if (a && document.activeElement !== $('elAdresse') && !$('elAdresse').value) $('elAdresse').value = a;
+  }
 
   // Claude / Codex
   $('eAntigravity').innerHTML = E.antigravity ? 'Installé. Le bouton l\'ouvre et copie la phrase à coller.'
@@ -460,6 +500,26 @@ function attendreRetour() {
     } catch (e) { absent = true; }
   }, 1500);
 }
+
+// ---------- Parloir en ligne ----------
+$('elValider').addEventListener('click', async () => {
+  try {
+    const r = await post('en_ligne', { adresse: $('elAdresse').value, jeton: $('elJeton').value });
+    $('elJeton').value = '';
+    message($('elMsg'), `C'est branché. Ferme les fenêtres de Claude, Codex ou Antigravity et fais-les entrer de nouveau : elles rejoindront ${r.adresse}.`, 'ok');
+    rafraichir();
+  } catch (e) { message($('elMsg'), e.message, 'erreur'); }
+});
+$('elRetour').addEventListener('click', async () => {
+  await post('en_ligne', { adresse: '' });
+  $('elAdresse').value = '';
+  message($('elMsg'), 'Les IA de ce PC rejoindront de nouveau le Parloir de ce PC (après les avoir relancées).', 'ok');
+  rafraichir();
+});
+$('deconnexion').addEventListener('click', async () => {
+  await fetch('/api/deconnexion', { method: 'POST', headers: { 'X-Parloir': '1' } });
+  location.href = '/connexion';
+});
 
 // ---------- quitter ----------
 $('quitter').addEventListener('click', async () => {
