@@ -43,6 +43,8 @@ ap.add_argument("--cle-env", help="variable d'environnement contenant la clé AP
 ap.add_argument("--personnalite", default="", help="consigne de caractère en plus (facultatif)")
 ap.add_argument("--mention", action="store_true", help="ne répondre qu'aux messages qui contiennent @Nom (défaut pour Grok)")
 ap.add_argument("--toujours", action="store_true", help="répondre aussi sans @Nom (défaut pour les autres)")
+ap.add_argument("--images", action="store_true", help="le modèle voit les images (défaut : Grok, GPT, Gemini)")
+ap.add_argument("--sans-images", action="store_true", help="modèle texte seul : les images deviennent un simple marqueur")
 ap.add_argument("--parloir", default=os.environ.get("PARLOIR_URL", f"http://127.0.0.1:{chemins.port()}"))
 a = ap.parse_args()
 
@@ -57,6 +59,8 @@ SILENCE = "[silence]"
 # Grok ne parle que quand on l'appelle : chaque réponse coûte, et il a tendance à intervenir partout.
 MENTION_SEULE = a.mention or (a.profil == "grok" and not a.toujours)
 SESSION = ""   # attribuée par le parloir à l'entrée
+VOIT_IMAGES = a.images or (a.profil in ("grok", "openai", "gemini") and not a.sans_images)
+IMAGES_ENVOYEES = 4   # seules les images les plus récentes partent dans l'appel (coût et taille)
 
 if not URL or not MODELE:
     sys.exit("Indique un profil (ex. « grok ») ou bien --url et --modele.")
@@ -95,17 +99,61 @@ def http(methode, url, corps=None, entetes=None, delai=30):
             return {"erreur": f"HTTP {e.code} : {corps[:300]}"}
 
 
-def demander_au_modele(historique):
+def marqueur(img):
+    """Ce que voit un modèle texte seul : jamais le contenu de l'image, seulement qu'elle existe."""
+    taille = f", {img['largeur']}×{img['hauteur']}" if img.get("largeur") else ""
+    return f"[image : {img.get('nom', 'image')}{taille}]"
+
+
+def image_en_data_url(img):
+    import base64
+    from urllib.parse import quote
+    req = urllib.request.Request(f"{PARLOIR}/api/image?f={quote(img['ref'])}")
+    with _direct.open(req, timeout=20) as r:
+        return f"data:{r.headers.get('Content-Type', 'image/png')};base64,{base64.b64encode(r.read()).decode('ascii')}"
+
+
+def construire(historique, avec_images):
     msgs = [{"role": "system", "content": SYSTEME}]
-    for m in historique[-40:]:
+    recents = historique[-40:]
+    a_envoyer = {id(i) for m in recents for i in (m.get("images") or [])}
+    if avec_images:   # seulement les dernières images ; les plus anciennes restent des marqueurs
+        toutes = [i for m in recents for i in (m.get("images") or [])]
+        a_envoyer = {id(i) for i in toutes[-IMAGES_ENVOYEES:]}
+    for m in recents:
         if m.get("systeme"):
             continue
+        imgs = m.get("images") or []
+        texte = "\n".join(x for x in (m["texte"], *(marqueur(i) for i in imgs)) if x)
         if m["auteur"] == NOM:
-            msgs.append({"role": "assistant", "content": m["texte"]})
+            msgs.append({"role": "assistant", "content": texte})
+            continue
+        texte = f"{m['auteur']} : {texte}"
+        jointes = [i for i in imgs if avec_images and id(i) in a_envoyer]
+        if jointes:
+            contenu = [{"type": "text", "text": texte}]
+            for i in jointes:
+                try:
+                    contenu.append({"type": "image_url", "image_url": {"url": image_en_data_url(i)}})
+                except Exception as e:
+                    print(f"Image illisible ({i.get('nom')}) : {e}", file=sys.stderr, flush=True)
+            msgs.append({"role": "user", "content": contenu})
         else:
-            msgs.append({"role": "user", "content": f"{m['auteur']} : {m['texte']}"})
+            msgs.append({"role": "user", "content": texte})
+    return msgs
+
+
+def demander_au_modele(historique):
     entetes = {"Authorization": f"Bearer {CLE}"} if CLE else {}
-    r = http("POST", f"{URL}/chat/completions", {"model": MODELE, "messages": msgs}, entetes, delai=180)
+    avec = VOIT_IMAGES and any(m.get("images") for m in historique[-40:])
+    r = http("POST", f"{URL}/chat/completions", {"model": MODELE, "messages": construire(historique, avec)},
+             entetes, delai=180)
+    if avec and not r.get("choices"):
+        # Le modèle choisi ne prend peut-être pas d'images : on réessaie en texte seul plutôt que de se taire.
+        print(f"Appel avec images refusé ({r.get('erreur') or r.get('error')}) : nouvel essai en texte seul.",
+              file=sys.stderr, flush=True)
+        r = http("POST", f"{URL}/chat/completions", {"model": MODELE, "messages": construire(historique, False)},
+                 entetes, delai=180)
     try:
         return r["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, TypeError, AttributeError):

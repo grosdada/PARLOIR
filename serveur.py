@@ -112,7 +112,7 @@ def titre_de(msgs):
         return "↪ " + reel[0]["titre"].lstrip("↪ ")   # suite d'une conversation reprise
     for m in msgs:
         if m.get("auteur") == HUMAIN and not m.get("importe"):
-            t = " ".join(m["texte"].split())
+            t = " ".join(m["texte"].split()) or "🖼 " + ", ".join(i.get("nom", "image") for i in m.get("images", []))
             return t[:80] + ("…" if len(t) > 80 else "")
     return "(sans titre)"
 
@@ -207,6 +207,108 @@ def chercher(q, limite=20):
     return res
 
 
+# ---------- images jointes ----------
+# Rangées à côté des conversations (<memoire>/<machine>/images/) : elles suivent la mémoire
+# partagée d'un PC à l'autre. Le message ne garde que leur référence, jamais le contenu.
+
+IMAGE_MAX = 10 * 1024 * 1024
+TYPES_IMAGE = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+REF_IMAGE = re.compile(r"^[\w.-]+/images/[0-9a-f]{32}\.(png|jpg|webp|gif)$")
+
+
+def type_image(octets):
+    """Le vrai format, lu dans les premiers octets (on ne croit pas le nom ni l'en-tête du navigateur)."""
+    if octets.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if octets.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if octets[:4] == b"RIFF" and octets[8:12] == b"WEBP":
+        return "webp"
+    if octets[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    return None
+
+
+def dimensions(octets, ext):
+    """Largeur × hauteur lues dans l'en-tête du fichier (sans bibliothèque). (0, 0) si illisible."""
+    import struct
+    try:
+        if ext == "png":
+            return struct.unpack(">II", octets[16:24])
+        if ext == "gif":
+            return struct.unpack("<HH", octets[6:10])
+        if ext == "webp":
+            bloc = octets[12:16]
+            if bloc == b"VP8X":
+                return (int.from_bytes(octets[24:27], "little") + 1, int.from_bytes(octets[27:30], "little") + 1)
+            if bloc == b"VP8L":
+                b = int.from_bytes(octets[21:25], "little")
+                return ((b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1)
+            if bloc == b"VP8 ":
+                l, h = struct.unpack("<HH", octets[26:30])
+                return (l & 0x3FFF, h & 0x3FFF)
+        if ext == "jpg":
+            i = 2
+            while i + 9 < len(octets):
+                if octets[i] != 0xFF:
+                    i += 1
+                    continue
+                marque = octets[i + 1]
+                if marque in (0xD8, 0x01) or 0xD0 <= marque <= 0xD7:
+                    i += 2
+                    continue
+                longueur = struct.unpack(">H", octets[i + 2:i + 4])[0]
+                if 0xC0 <= marque <= 0xCF and marque not in (0xC4, 0xC8, 0xCC):
+                    h, l = struct.unpack(">HH", octets[i + 5:i + 9])
+                    return (l, h)
+                i += 2 + longueur
+    except (struct.error, IndexError):
+        pass
+    return (0, 0)
+
+
+def nom_image(nom, ext):
+    """Nom lisible pour les IA : celui du fichier, ou « capture-AAAAMMJJ-HHMMSS.png » pour un collage."""
+    base = re.sub(r"[^\w.() -]+", "_", Path(str(nom or "")).stem).strip(" ._")[:60]
+    if not base or base.lower() in ("image", "blob", "clipboard"):
+        base = time.strftime("capture-%Y%m%d-%H%M%S")
+    return f"{base}.{ext}"
+
+
+def enregistrer_image(octets, nom=None):
+    ext = type_image(octets)
+    if not ext:
+        raise ValueError("Format d'image non pris en charge : PNG, JPEG, WebP ou GIF seulement.")
+    ref = f"{MACHINE}/images/{uuid.uuid4().hex}.{ext}"
+    chemin = MEMOIRE / ref
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.write_bytes(octets)
+    largeur, hauteur = dimensions(octets, ext)
+    return {"ref": ref, "nom": nom_image(nom, ext), "largeur": largeur, "hauteur": hauteur,
+            "type": TYPES_IMAGE[ext], "taille": len(octets)}
+
+
+def image_jointe(x):
+    """Valide une image jointe à un message : la référence doit exister, le reste est recalculé ici."""
+    ref = x.get("ref") if isinstance(x, dict) else x
+    c = chemin_image(ref)
+    if not c:
+        return None
+    ext = c.suffix[1:]
+    with c.open("rb") as f:
+        debut = f.read(65536)
+    largeur, hauteur = dimensions(debut, ext)
+    return {"ref": ref, "nom": nom_image(x.get("nom") if isinstance(x, dict) else None, ext),
+            "largeur": largeur, "hauteur": hauteur}
+
+
+def chemin_image(ref):
+    if not REF_IMAGE.match(str(ref or "")):
+        return None
+    c = MEMOIRE / ref
+    return c if c.is_file() else None
+
+
 # ---------- conversation en cours ----------
 
 def ouvrir(cid):
@@ -259,7 +361,7 @@ def nouvelle_conversation(reprise=None, titre=None, dossier=None):
         for m in anciens:
             if not m.get("systeme"):
                 ajouter(m["auteur"], m["texte"], importe=True, origine=f"{machine}/{ancien}",
-                        ts_origine=m["ts"], titre=ancien_titre)
+                        ts_origine=m["ts"], titre=ancien_titre, **({"images": m["images"]} if m.get("images") else {}))
     else:
         # Le sujet part dans l'annonce : les IA savent de quoi on va parler avant le premier message.
         ajouter("Parloir", f"Nouvelle conversation : {titre}" if titre else "Nouvelle conversation.",
@@ -278,10 +380,12 @@ def changer_memoire(nouvelle, machine=None):
         cible = MEMOIRE / MACHINE
         cible.mkdir(parents=True, exist_ok=True)
         if ancienne.is_dir() and ancienne.resolve() != cible.resolve():
-            for motif in ("*.jsonl", "*.meta.json"):
+            for motif in ("*.jsonl", "*.meta.json", "images/*"):
                 for f in ancienne.glob(motif):
-                    if not (cible / f.name).exists():
-                        shutil.copy2(f, cible / f.name)
+                    dest = cible / f.relative_to(ancienne)
+                    if f.is_file() and not dest.exists():
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, dest)
         ouvrir(etat["conv"])
 
 
@@ -459,6 +563,18 @@ class Gestionnaire(BaseHTTPRequestHandler):
                 return self._json(404, {"erreur": "conversation introuvable"})
             msgs = [m for m in lire_jsonl(c) if not m.get("systeme")]
             self._json(200, {**resume(c), "messages": msgs})
+        elif url.path == "/api/image":
+            c = chemin_image(q.get("f"))
+            if not c:
+                return self._json(404, {"erreur": "image introuvable"})
+            corps = c.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", TYPES_IMAGE[c.suffix[1:]])
+            self.send_header("Content-Length", str(len(corps)))
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(corps)
         elif url.path == "/api/memoire/chercher":
             self._json(200, {"resultats": chercher(q.get("q", ""), int(q.get("limite", 20)))})
         else:
@@ -470,6 +586,19 @@ class Gestionnaire(BaseHTTPRequestHandler):
         if not self._hote_ok() or self.headers.get("X-Parloir") != "1":
             return self._json(403, {"erreur": "accès refusé"})
         url = urlparse(self.path)
+        if url.path == "/api/image":
+            # Corps brut (les octets de l'image) : pas de base64, pas de JSON.
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if n > IMAGE_MAX:
+                self.close_connection = True
+                return self._json(413, {"erreur": f"Image trop lourde ({n / 1048576:.1f} Mo) : 10 Mo maximum."})
+            if not n:
+                return self._json(400, {"erreur": "image vide"})
+            try:
+                from urllib.parse import unquote
+                return self._json(200, enregistrer_image(self.rfile.read(n), unquote(self.headers.get("X-Nom", ""))))
+            except ValueError as e:
+                return self._json(400, {"erreur": str(e)})
         d = self._corps()
         if url.path.startswith("/api/systeme/"):
             try:
@@ -479,9 +608,13 @@ class Gestionnaire(BaseHTTPRequestHandler):
         if url.path == "/api/messages":
             auteur = str(d.get("auteur") or HUMAIN).strip()[:60]
             texte = masquer_cles(str(d.get("texte") or "").strip())
-            if not texte:
+            images = d.get("images") or []
+            images = [image_jointe(x) for x in images] if isinstance(images, list) and len(images) <= 20 else [None]
+            if not all(images):
+                return self._json(400, {"erreur": "image jointe introuvable"})
+            if not texte and not images:
                 return self._json(400, {"erreur": "message vide"})
-            extra = {}
+            extra = {"images": images} if images else {}
             if auteur != HUMAIN:
                 presence.setdefault(auteur, {"etat": "present"})["vu"] = time.time()
                 presence[auteur]["etat"] = "present"
@@ -500,7 +633,7 @@ class Gestionnaire(BaseHTTPRequestHandler):
                             "ton message n'a pas été publié. Attends que l'humain écrive (continue d'appeler "
                             "parloir_attendre) : son prochain message remet le compteur à zéro.")})
                     return self._json(200, {"message": ajouter(auteur, texte, **extra)})
-            self._json(200, {"message": ajouter(auteur, texte)})
+            self._json(200, {"message": ajouter(auteur, texte, **extra)})
         elif url.path == "/api/pause":
             regler_pause(d.get("pause"))
             self._json(200, infos())

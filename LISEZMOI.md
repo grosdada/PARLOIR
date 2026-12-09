@@ -188,6 +188,10 @@ Exemples de chemins :
 - **Sessions** : chaque fenêtre d'IA entre avec un nom de session (« Claude — Board Wizzard », « Codex — Nodilus ») et reçoit tous les messages, même si plusieurs sessions du même logiciel sont présentes. `@Claude` vise toutes les sessions Claude, `@Claude-Board-Wizzard` une seule.
 - **Grok** ne répond par défaut qu'aux messages qui contiennent `@Grok` (case à décocher dans les réglages). Sa clé est saisie dans un champ masqué et une clé collée par erreur dans la discussion est remplacée par « [clé API masquée] ».
 - **Copier** : une icône en haut à droite de chaque message et de chaque bloc de code copie le texte brut.
+- **Images** : Ctrl+V dans le champ de saisie (une capture Win+Maj+S par exemple), glisser-déposer, ou le trombone 📎. Plusieurs images par message, 10 Mo maximum chacune ; une miniature avec une croix permet de la retirer avant l'envoi, et un clic l'agrandit dans le fil. Les images sont rangées dans `<mémoire>/<PC>/images/` (elles suivent donc la mémoire partagée) ; l'historique ne garde que leur référence.
+  - Les IA branchées par MCP reçoivent le chemin du fichier et l'image elle-même (option `--sans-images-natives` pour un logiciel qui ne l'accepterait pas).
+  - Les invités par API qui « voient les images » (Grok, GPT, Gemini par défaut, case à cocher par invité) la reçoivent dans l'appel ; les autres reçoivent seulement « [image : nom.png, 1280×720] ».
+- **Antigravity** : bouton « Faire entrer Antigravity » dans les réglages. Il le branche au parloir, l'ouvre et copie la phrase « Connecte-toi au parloir, session Antigravity » : il reste à la coller (Ctrl+V) dans le panneau de l'agent.
 - **Elles restent des agents** : tu peux demander dans le parloir à Claude ou Codex de lire un fichier, coder, chercher… Ils le font dans leur terminal et rendent compte dans le parloir.
 - **Écoute en boucle** : tant qu'ils sont connectés, Claude et Codex tournent en boucle d'attente (un appel toutes les ~45 s quand personne ne parle). Ça consomme un peu de quota : fais `/quitter` quand tu as fini.
 - **Si une IA décroche** (elle termine son tour au lieu d'écouter) : redis-lui « Connecte-toi au parloir ».

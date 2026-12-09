@@ -56,6 +56,7 @@
   .bulle pre { background: var(--code); padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
   /* Icônes « Copier » : en haut à droite de chaque message et de chaque bloc de code (anciens compris). */
   .bulle { position: relative; padding-right: 40px; }
+  .bulle.sans-texte { padding-right: 14px; }
   .copier {
     position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; display: grid; place-items: center;
     background: var(--carte); border: 1px solid var(--bord); color: var(--doux); border-radius: 7px;
@@ -78,6 +79,20 @@
   .reglage { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .reglage input { width: 62px; padding: 2px 6px; border: 1px solid var(--bord); border-radius: 6px; background: var(--fond); color: var(--texte); font: inherit; font-size: 12px; }
   .reglage .plein { color: #c0392b; font-weight: 600; }
+  /* --- Images --- */
+  .jointes { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .jointe { position: relative; width: 76px; height: 76px; border-radius: 10px; overflow: hidden; border: 1px solid var(--bord); background: var(--fond); }
+  .jointe img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .jointe button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; background: #000b; color: #fff; font-size: 15px; line-height: 22px; cursor: pointer; }
+  .erreur-image { font-size: 13px; color: #c0392b; margin-bottom: 6px; }
+  form button.trombone { background: none; color: var(--doux); border: 1px solid var(--bord); padding: 0 12px; font-size: 18px; font-weight: 400; }
+  form button.trombone:hover { color: var(--texte); }
+  body.depot footer { outline: 2px dashed var(--toi); outline-offset: -6px; }
+  .bulle .images { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .bulle .images img { max-width: min(280px, 100%); max-height: 210px; border-radius: 8px; display: block; cursor: zoom-in; border: 1px solid var(--bord); background: var(--fond); }
+  .loupe { position: fixed; inset: 0; z-index: 30; background: #000e; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; cursor: zoom-out; }
+  .loupe img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; }
+  .loupe figcaption { color: #ddd; font-size: 13px; }
   .bulle code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .92em; }
   .bulle :not(pre) > code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
   .bulle h3, .bulle h4 { margin: .6em 0 .3em; font-size: 1em; }
@@ -200,6 +215,7 @@
   <div class="m-corps" id="mCorps"></div>
   <div class="m-pied" id="mPied" hidden><button id="mRenommer">Renommer / déplacer</button><button class="principal" id="mReprendre">Reprendre ici</button></div>
 </aside>
+<figure class="loupe" id="loupe" hidden><img alt=""><figcaption></figcaption></figure>
 <main id="zone"><div class="fil" id="fil"></div></main>
 <footer>
   <div class="saisie">
@@ -207,8 +223,12 @@
       <span id="arobases"></span>
       <button data-m="/quitter">/quitter</button>
     </div>
+    <div class="erreur-image" id="erreurImage" hidden></div>
+    <div class="jointes" id="jointes" hidden></div>
     <form id="form">
-      <textarea id="texte" rows="1" placeholder="Écris au parloir…" autofocus></textarea>
+      <button type="button" class="trombone" id="trombone" title="Joindre une image (ou Ctrl+V, ou glisser-déposer)" aria-label="Joindre une image">📎</button>
+      <input type="file" id="fichier" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      <textarea id="texte" rows="1" placeholder="Écris au parloir… (Ctrl+V pour coller une image)" autofocus></textarea>
       <button type="submit">Envoyer</button>
     </form>
     <div class="aide reglage">
@@ -302,9 +322,23 @@ function bulle(m, avecDate) {
   if (!toi) el.style.setProperty('--c', couleur(m.auteur));
   const d = new Date((m.ts_origine || m.ts) * 1000);
   const h = (avecDate || m.importe) ? d.toLocaleString('fr-FR', DATE) : d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  el.innerHTML = `<div class="qui">${echapper(m.auteur)} <time>${h}</time></div><div class="bulle">${markdown(m.texte)}</div>`;
+  el.innerHTML = `<div class="qui">${echapper(m.auteur)} <time>${h}</time></div><div class="bulle">${markdown(m.texte || '')}</div>`;
+  // Images jointes : miniature, agrandie au clic. L'image est servie depuis la mémoire du parloir.
+  if (m.images && m.images.length) {
+    const zoneI = document.createElement('div'); zoneI.className = 'images';
+    for (const i of m.images) {
+      const img = document.createElement('img');
+      img.src = '/api/image?f=' + encodeURIComponent(i.ref); img.loading = 'lazy';
+      img.alt = i.nom || 'image';
+      img.title = (i.nom || 'image') + (i.largeur ? ` · ${i.largeur}×${i.hauteur}` : '');
+      img.addEventListener('click', () => agrandir(img.src, img.title));
+      zoneI.appendChild(img);
+    }
+    el.querySelector('.bulle').appendChild(zoneI);
+  }
   // Copier le message entier : le texte brut d'origine, retours à la ligne compris, sans mise en page HTML…
-  el.querySelector('.bulle').appendChild(boutonCopier(m.texte, el.querySelector('.bulle'), 'le message'));
+  if (m.texte) el.querySelector('.bulle').appendChild(boutonCopier(m.texte, el.querySelector('.bulle'), 'le message'));
+  else el.querySelector('.bulle').classList.add('sans-texte');
   // …et chaque bloc de code séparément : c'est ce qu'on veut coller la plupart du temps.
   for (const pre of el.querySelectorAll('.bulle pre')) {
     const bloc = document.createElement('div');
@@ -377,10 +411,86 @@ async function poster(chemin, corps) {
 
 async function envoyer() {
   const texte = champ.value.trim();
-  if (!texte) return;
+  if (!texte && !jointes.length) return;
+  const aEnvoyer = jointes.slice();
   champ.value = ''; ajuster();
-  await poster('/api/messages', { auteur: 'Toi', texte });
+  try {
+    const images = [];
+    for (const j of aEnvoyer) {   // chaque image part en octets bruts, une par une
+      const r = await fetch('/api/image', { method: 'POST', body: j.fichier,
+        headers: { 'X-Parloir': '1', 'Content-Type': j.fichier.type || 'application/octet-stream', 'X-Nom': encodeURIComponent(j.fichier.name || '') } });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.erreur || 'envoi de l’image impossible');
+      images.push({ ref: d.ref, nom: d.nom });
+    }
+    const d = await poster('/api/messages', { auteur: 'Toi', texte, images });
+    if (d.erreur) throw new Error(d.erreur);
+    for (const j of aEnvoyer) retirer(j);
+  } catch (e) {
+    if (!champ.value) { champ.value = texte; ajuster(); }   // rien n'est perdu : on peut réessayer
+    erreurImage(e.message);
+  }
 }
+
+// ---------- Images : Ctrl+V, glisser-déposer, trombone ----------
+const TYPES_OK = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const MAX_IMAGE = 10 * 1024 * 1024;
+let jointes = [];   // { fichier, url }
+const zoneJ = document.getElementById('jointes'), errI = document.getElementById('erreurImage');
+function erreurImage(t) { errI.textContent = t || ''; errI.hidden = !t; }
+function dessinerJointes() {
+  zoneJ.hidden = !jointes.length;
+  zoneJ.innerHTML = '';
+  for (const j of jointes) {
+    const d = document.createElement('div'); d.className = 'jointe';
+    d.innerHTML = `<img alt="" src="${j.url}"><button type="button" title="Retirer cette image" aria-label="Retirer cette image">×</button>`;
+    d.querySelector('img').addEventListener('click', () => agrandir(j.url, j.fichier.name));
+    d.querySelector('button').addEventListener('click', () => { retirer(j); champ.focus(); });
+    zoneJ.appendChild(d);
+  }
+}
+function retirer(j) { URL.revokeObjectURL(j.url); jointes = jointes.filter(x => x !== j); dessinerJointes(); }
+function ajouterImages(fichiers) {
+  const refus = [];
+  for (const f of fichiers) {
+    if (!TYPES_OK.includes(f.type)) { refus.push(`« ${f.name} » n'est pas une image PNG, JPEG, WebP ou GIF.`); continue; }
+    if (f.size > MAX_IMAGE) { refus.push(`« ${f.name} » pèse ${(f.size / 1048576).toFixed(1).replace('.', ',')} Mo : 10 Mo maximum par image.`); continue; }
+    jointes.push({ fichier: f, url: URL.createObjectURL(f) });
+  }
+  erreurImage(refus.join(' '));
+  dessinerJointes();
+}
+// Écouté sur toute la page (une capture collée n'est jamais perdue en route),
+// mais pris seulement quand le champ de saisie a le focus.
+document.addEventListener('paste', e => {
+  if (document.activeElement !== champ) return;
+  const fichiers = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean);
+  if (!fichiers.length) return;
+  if (!e.clipboardData.getData('text/plain')) e.preventDefault();   // une image seule : rien à coller en texte
+  ajouterImages(fichiers);
+});
+let profondeur = 0;
+const avecFichiers = e => [...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('dragenter', e => { if (avecFichiers(e)) { profondeur++; document.body.classList.add('depot'); } });
+document.addEventListener('dragleave', e => { if (avecFichiers(e) && --profondeur <= 0) { profondeur = 0; document.body.classList.remove('depot'); } });
+document.addEventListener('dragover', e => { if (avecFichiers(e)) e.preventDefault(); });
+document.addEventListener('drop', e => {
+  if (!avecFichiers(e)) return;
+  e.preventDefault(); profondeur = 0; document.body.classList.remove('depot');
+  ajouterImages([...e.dataTransfer.files]); champ.focus();
+});
+const choix = document.getElementById('fichier');
+document.getElementById('trombone').addEventListener('click', () => choix.click());
+choix.addEventListener('change', () => { ajouterImages([...choix.files]); choix.value = ''; champ.focus(); });
+
+// Agrandir une image en plein écran ; clic ou Échap pour fermer.
+const loupe = document.getElementById('loupe');
+function agrandir(src, legende) {
+  loupe.querySelector('img').src = src;
+  loupe.querySelector('figcaption').textContent = legende || '';
+  loupe.hidden = false;
+}
+loupe.addEventListener('click', () => { loupe.hidden = true; });
 
 function ajuster() { champ.style.height = 'auto'; champ.style.height = Math.min(champ.scrollHeight, innerHeight * .4) + 'px'; }
 
@@ -547,7 +657,7 @@ async function lire(machine, id) {
 document.getElementById('ouvrirMemoire').addEventListener('click', ouvrirMemoire);
 document.getElementById('mFermer').addEventListener('click', fermerMemoire);
 voile.addEventListener('click', fermerMemoire);
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!modale.hidden) fermerSujet(); else fermerMemoire(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!loupe.hidden) loupe.hidden = true; else if (!modale.hidden) fermerSujet(); else fermerMemoire(); } });
 document.getElementById('mRetour').addEventListener('click', liste);
 mQ.addEventListener('input', () => { clearTimeout(minuterie); minuterie = setTimeout(liste, 250); });
 document.getElementById('mReprendre').addEventListener('click', async () => {

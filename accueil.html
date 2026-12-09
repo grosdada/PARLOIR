@@ -121,6 +121,11 @@
         <div class="etat" id="eCodex"></div>
         <div class="actions"><button class="principal" data-lancer="codex">Faire entrer Codex</button></div>
       </div>
+      <div class="ia" id="carteAntigravity">
+        <div class="nom"><i class="pastille" id="pAntigravity"></i>Antigravity<span class="modele" id="mAntigravity"></span></div>
+        <div class="etat" id="eAntigravity"></div>
+        <div class="actions"><button class="principal" data-lancer="antigravity">Faire entrer Antigravity</button></div>
+      </div>
     </div>
     <div class="message" id="msgIa" hidden></div>
   </section>
@@ -234,6 +239,8 @@ async function rafraichir() {
   for (const id of ['ias', 'api', 'generateur', 'memoire']) $(id).hidden = !pret;
 
   // Claude / Codex
+  $('eAntigravity').innerHTML = E.antigravity ? 'Installé. Le bouton l\'ouvre et copie la phrase à coller.'
+    : 'Pas trouvé à l\'endroit habituel. <a href="https://antigravity.google" target="_blank" rel="noopener">Installer Antigravity</a>';
   for (const [ia, nom] of [['claude', 'Claude'], ['codex', 'Codex']]) {
     $('e' + nom).textContent = E[ia] ? 'Installé et branché au parloir.' : 'Pas encore installé.';
     const btn = document.querySelector(`[data-lancer="${ia}"]`);
@@ -259,10 +266,13 @@ async function presence() {
   try {
     const d = await (await fetch('/api/presence')).json();
     const p = d.presence, modeles = d.modeles || {};
-    for (const n of ['Claude', 'Codex']) {
-      $('p' + n).classList.toggle('on', p[n] === 'present');
+    for (const n of ['Claude', 'Codex', 'Antigravity']) {
+      // Toutes les sessions comptent : « Claude — Board Wizzard » allume la pastille Claude.
+      const sessions = Object.keys(p).filter(x => p[x] === 'present' && x.split(' — ')[0].replace(/ \(\d+\)$/, '') === n);
+      $('p' + n).classList.toggle('on', sessions.length > 0);
       // Le modèle est auto-déclaré par l'IA : s'il manque, on ne devine pas.
-      $('m' + n).textContent = p[n] === 'present' ? '· ' + (modeles[n] || 'modèle inconnu') : '';
+      $('m' + n).textContent = sessions.length > 1 ? `· ${sessions.length} sessions`
+        : sessions.length ? '· ' + (modeles[sessions[0]] || 'modèle inconnu') : '';
     }
   } catch (e) {}
 }
@@ -281,6 +291,17 @@ document.querySelectorAll('[data-lancer]').forEach(b => b.addEventListener('clic
       await post('installer', { claude: ia === 'claude', codex: ia === 'codex' });
       window.scrollTo({ top: 0, behavior: 'smooth' });
       message($('msgIa'), '');
+    } else if (ia === 'antigravity') {
+      // Copié pendant le clic (le navigateur ne l'autorise qu'à ce moment-là), avant l'ouverture.
+      const phrase = 'Connecte-toi au parloir, session Antigravity';
+      let copie = false;
+      try { await navigator.clipboard.writeText(phrase); copie = true; } catch (e) {}
+      const r = await post('lancer', { ia });
+      message($('msgIa'), (r.branche_maintenant ? 'Antigravity est maintenant branché au parloir. ' : '')
+        + 'Antigravity s\'ouvre. Dans le panneau de l\'agent, '
+        + (copie ? 'fais Ctrl+V puis Entrée : la phrase « ' + phrase + ' » est déjà copiée.'
+                 : 'écris « ' + phrase + ' » puis Entrée.')
+        + (r.branche_maintenant ? ' Si Antigravity était déjà ouvert, ferme-le et rouvre-le d\'abord.' : ''), 'ok');
     } else {
       await post('lancer', { ia });
       message($('msgIa'), `La fenêtre de ${ia === 'claude' ? 'Claude' : 'Codex'} s'ouvre. La première fois, elle peut te demander de te connecter à ton compte ou d'accepter le dossier : réponds oui. Ensuite, elle rejoint la messagerie.`, 'ok');
@@ -298,6 +319,7 @@ function dessinerFournisseurs() {
         <span class="etat"><a href="${f.lien}" target="_blank" rel="noopener">Obtenir une clé ${echapper(f.nom)}</a></span>`
         : `<span class="etat">Modèle local, sans clé. <a href="${f.lien}" target="_blank" rel="noopener">Installer Ollama</a></span>`}
       <label class="etat" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-champ="mention" ${f.mention_seule ? 'checked' : ''}> Répond seulement quand on écrit @${echapper(f.nom)}</label>
+      <label class="etat" style="display:flex;gap:6px;align-items:center" title="Décoche pour un modèle texte seul (DeepSeek, la plupart des modèles Ollama) : il verra « [image : nom, taille] » à la place"><input type="checkbox" data-champ="images" ${f.voit_images ? 'checked' : ''}> Voit les images</label>
       <details><summary>Modèle : ${echapper(f.modele_choisi)}</summary><input type="text" value="${echapper(f.modele_choisi)}" data-champ="modele" aria-label="Modèle" style="margin-top:8px"></details>
       <div class="actions">
         ${f.present ? `<button data-act="renvoyer">Faire sortir</button>` : `<button class="principal" data-act="inviter">Faire entrer ${echapper(f.nom)}</button>`}
@@ -312,8 +334,9 @@ function dessinerFournisseurs() {
         const cle = carte.querySelector('[data-champ=cle]')?.value || null;
         const modele = carte.querySelector('[data-champ=modele]')?.value || null;
         const mention = carte.querySelector('[data-champ=mention]').checked;
+        const images = carte.querySelector('[data-champ=images]').checked;
         message(msg, 'Connexion…');
-        await post('inviter', { fournisseur: k, cle, modele, mention });
+        await post('inviter', { fournisseur: k, cle, modele, mention, images });
       } else {
         await post('renvoyer', { fournisseur: k });
       }

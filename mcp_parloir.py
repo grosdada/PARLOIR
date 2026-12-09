@@ -31,7 +31,15 @@ ap.add_argument("--nom", default=os.environ.get("PARLOIR_NOM", "Invité"),
                 help="Nom affiché dans le parloir (Claude, Codex, Gemini…)")
 ap.add_argument("--modele", default=os.environ.get("PARLOIR_MODELE"),
                 help="Modèle affiché à côté du nom, si l'agent ne le déclare pas lui-même (ex. opus-5)")
+ap.add_argument("--sans-images-natives", action="store_true",
+                default=os.environ.get("PARLOIR_IMAGES") == "chemins",
+                help="ne donner que le chemin des images, sans bloc image MCP (pour un logiciel qui ne les accepte pas)")
 _a = ap.parse_args()
+IMAGES_NATIVES = not _a.sans_images_natives
+IMAGE_NATIVE_MAX = 3_750_000     # au-delà, beaucoup de modèles refusent l'image : on donne le chemin seulement
+IMAGES_PAR_REPONSE = 4
+TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+MEMOIRE = [None]                 # dossier de la mémoire, donné par le serveur à chaque réponse
 NOM, MODELE_DEFAUT = _a.nom, _a.modele
 
 dernier_vu = 0          # curseur de lecture de CETTE session (un par processus, donc par fenêtre d'IA)
@@ -68,6 +76,7 @@ Règles de conversation :
 - Messages concis, en français, Markdown accepté.
 - Tu restes un agent : tu peux utiliser tes autres outils (lire des fichiers, coder…) si l'humain te le demande dans le parloir, puis rendre compte dans le parloir.
 - Si l'humain écrit « /quitter » ou te demande de partir, appelle parloir_quitter et termine ton tour.
+Images : quand un message contient « [image : … — fichier : C:\\…] », l'image est jointe à la réponse de l'outil ; sinon ouvre le fichier indiqué avec tes outils pour la regarder.
 Mémoire : toutes les conversations passées (de tous les PC de l'humain) sont consultables avec parloir_memoire.
 Utilise-la quand l'humain fait référence à une discussion antérieure (« comme on disait l'autre jour », « sur l'autre PC »…).
 Modèle : en entrant, passe aussi à parloir_entrer le modèle sur lequel tu tournes vraiment (ex. « opus-5 », « gpt-6.1-sol · high »).
@@ -174,6 +183,33 @@ def assurer_serveur():
     raise RuntimeError(f"Impossible de joindre le parloir sur {BASE}")
 
 
+def chemin_image(img):
+    return Path(MEMOIRE[0]) / img["ref"] if MEMOIRE[0] else None
+
+
+def decrire_image(img):
+    taille = f", {img['largeur']}×{img['hauteur']}" if img.get("largeur") else ""
+    return f"[image : {img.get('nom', 'image')}{taille} — fichier : {chemin_image(img)}]"
+
+
+def blocs_images(msgs):
+    """Blocs image MCP natifs pour les images des derniers messages (les plus récentes d'abord retenues)."""
+    import base64
+    if not IMAGES_NATIVES:
+        return []
+    imgs = [i for m in msgs for i in (m.get("images") or [])][-IMAGES_PAR_REPONSE:]
+    blocs = []
+    for i in imgs:
+        c = chemin_image(i)
+        try:
+            if c and c.stat().st_size <= IMAGE_NATIVE_MAX:
+                blocs.append({"type": "image", "data": base64.b64encode(c.read_bytes()).decode("ascii"),
+                              "mimeType": TYPES.get(c.suffix[1:], "image/png")})
+        except OSError:
+            pass
+    return blocs
+
+
 def formater(msgs):
     lignes = []
     for m in msgs:
@@ -183,7 +219,9 @@ def formater(msgs):
             lignes.append(f"[{heure}] · {m['texte']}")
         else:
             moi = " (toi-même)" if m.get("session") == SESSION or m["auteur"] == NOM_SESSION else ""
-            lignes.append(f"[{heure}] {m['auteur']}{moi} :\n{m['texte']}")
+            jointes = "\n".join(decrire_image(i) for i in (m.get("images") or []))
+            corps = "\n".join(x for x in (m["texte"], jointes) if x)
+            lignes.append(f"[{heure}] {m['auteur']}{moi} :\n{corps}")
     return "\n\n".join(lignes)
 
 
@@ -228,6 +266,7 @@ def outil(nom, args):
         h = http("GET", "/api/messages?depuis=0")
         msgs = h["messages"]
         dernier_vu = h["dernier"]
+        MEMOIRE[0] = h.get("memoire")
         sujet = f"Sujet : « {h.get('titre')} »" + (f" · dossier « {h['dossier']} »" if h.get("dossier") else "")
         return (CONSIGNES + f"\nTu es entré sous le nom « {NOM_SESSION} » "
                 f"(on te vise avec {' ou '.join(sorted(poignees(NOM_SESSION)))}).\n"
@@ -246,6 +285,7 @@ def outil(nom, args):
         h = http("GET", f"/api/messages?depuis={dernier_vu}&attendre={s}&session={SESSION}&nom={quote(NOM_SESSION)}",
                  delai=s + 10)
         dernier_vu = h["dernier"]
+        MEMOIRE[0] = h.get("memoire")
         msgs = h["messages"]
         # Nouvelle conversation (ou reprise) : on repart de là.
         idx = [i for i, m in enumerate(msgs) if m.get("nouvelle")]
@@ -274,7 +314,7 @@ def outil(nom, args):
         quitte = any(m["auteur"] == "Toi" and m["texte"].strip().lower().startswith("/quitter") for m in nouveaux)
         suite = ("\n\nL'humain a demandé /quitter : appelle parloir_quitter puis termine." if quitte else
                  "\n\n" + (etat_txt(h) or "Réponds avec parloir_ecrire si tu apportes du neuf, puis rappelle parloir_attendre."))
-        return f"{entete}Nouveaux messages :\n\n{formater(nouveaux)}{suite}"
+        return f"{entete}Nouveaux messages :\n\n{formater(nouveaux)}{suite}", blocs_images(nouveaux)
 
     if nom == "parloir_ecrire":
         texte = str(args.get("texte") or "").strip()
@@ -288,7 +328,8 @@ def outil(nom, args):
     if nom == "parloir_lire":
         n = int(args.get("nombre") or 30)
         h = http("GET", "/api/messages?depuis=0")
-        return formater(h["messages"][-n:]) or "(aucun message)"
+        MEMOIRE[0] = h.get("memoire")
+        return formater(h["messages"][-n:]) or "(aucun message)", blocs_images(h["messages"][-n:])
 
     if nom == "parloir_memoire":
         from urllib.parse import quote
@@ -349,11 +390,12 @@ def traiter(req):
     if methode == "tools/call":
         p = req.get("params") or {}
         try:
-            texte, erreur = outil(p.get("name"), p.get("arguments") or {}), False
+            r, erreur = outil(p.get("name"), p.get("arguments") or {}), False
         except Exception as e:
-            texte, erreur = f"Erreur : {e}", True
+            r, erreur = f"Erreur : {e}", True
+        texte, images = r if isinstance(r, tuple) else (r, [])
         return envoyer({"jsonrpc": "2.0", "id": rid, "result": {
-            "content": [{"type": "text", "text": texte}], "isError": erreur}})
+            "content": [{"type": "text", "text": texte}, *images], "isError": erreur}})
     envoyer({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"méthode inconnue : {methode}"}})
 
 

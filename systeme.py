@@ -29,11 +29,11 @@ arreter_serveur = None   # renseigné par serveur.main()
 # Fournisseurs d'IA « par API » : nom affiché, variable de clé, modèle par défaut, lien pour obtenir une clé.
 FOURNISSEURS = {
     "grok":     {"nom": "Grok",     "cle": "XAI_API_KEY",      "modele": "grok-4",               "lien": "https://console.x.ai",
-                 "mention": True},   # Grok ne répond qu'aux messages qui contiennent @Grok
+                 "mention": True, "images": True},   # Grok ne répond qu'aux messages qui contiennent @Grok
     "deepseek": {"nom": "DeepSeek", "cle": "DEEPSEEK_API_KEY", "modele": "deepseek-chat",        "lien": "https://platform.deepseek.com/api_keys"},
-    "openai":   {"nom": "GPT",      "cle": "OPENAI_API_KEY",   "modele": "gpt-5",                "lien": "https://platform.openai.com/api-keys"},
+    "openai":   {"nom": "GPT",      "cle": "OPENAI_API_KEY",   "modele": "gpt-5",                "lien": "https://platform.openai.com/api-keys", "images": True},
     "mistral":  {"nom": "Mistral",  "cle": "MISTRAL_API_KEY",  "modele": "mistral-large-latest", "lien": "https://console.mistral.ai/api-keys"},
-    "gemini":   {"nom": "Gemini",   "cle": "GEMINI_API_KEY",   "modele": "gemini-2.5-pro",       "lien": "https://aistudio.google.com/apikey"},
+    "gemini":   {"nom": "Gemini",   "cle": "GEMINI_API_KEY",   "modele": "gemini-2.5-pro",       "lien": "https://aistudio.google.com/apikey", "images": True},
     "ollama":   {"nom": "Ollama",   "cle": "",                 "modele": "llama3.1",             "lien": "https://ollama.com/download"},
 }
 
@@ -80,6 +80,9 @@ def trouver(nom):
     return {
         "claude": premier(MAISON / ".local" / "bin" / "claude.exe"),
         "codex": premier(Path(env("APPDATA")) / "npm" / "codex.cmd"),
+        "antigravity": premier(Path(env("LOCALAPPDATA")) / "Programs" / "Antigravity" / "Antigravity.exe",
+                               Path(pf) / "Antigravity" / "Antigravity.exe",
+                               Path(env("LOCALAPPDATA")) / "Programs" / "Antigravity" / "bin" / "antigravity.cmd"),
         "npm": premier(Path(pf) / "nodejs" / "npm.cmd"),
         "git": premier(Path(pf) / "Git" / "cmd" / "git.exe"),
         "winget": premier(Path(env("LOCALAPPDATA")) / "Microsoft" / "WindowsApps" / "winget.exe"),
@@ -112,12 +115,14 @@ def etat():
         "install": _install,
         "claude": bool(trouver("claude")),
         "codex": bool(trouver("codex")),
+        "antigravity": bool(trouver("antigravity")),
         "machine": serveur.MACHINE,
         "memoire": str(serveur.MEMOIRE),
         "suggestions": suggestions_memoire(),
         "fournisseurs": {k: {**v, "a_cle": bool(cfg.get("cles", {}).get(k)) or not v["cle"],
                              "modele_choisi": cfg.get("modeles", {}).get(k) or v["modele"],
                              "mention_seule": mention_seule(k, cfg),
+                             "voit_images": voit_images(k, cfg),
                              "present": invites.get(k, False)}
                          for k, v in FOURNISSEURS.items()},
         "maj": _maj,
@@ -302,7 +307,33 @@ def _installer(avec_claude, avec_codex):
 
 # ---------- lancer les IA ----------
 
+def lancer_antigravity():
+    """Antigravity est une application à fenêtre : on la branche, on l'ouvre ; la phrase, l'humain la colle."""
+    exe = trouver("antigravity")
+    if not exe:
+        # On branche quand même : il suffira d'ouvrir Antigravity soi-même.
+        brancher_logiciel("antigravity", "Antigravity")
+        raise RuntimeError("Je n'ai pas trouvé Antigravity à l'endroit habituel, mais il est maintenant branché au parloir. "
+                           "Ouvre-le toi-même, puis dans le panneau de l'agent, fais Ctrl+V : la phrase est copiée. "
+                           "S'il n'est pas installé : antigravity.google.")
+    f = fichier_logiciel("antigravity")
+    deja = False
+    try:
+        deja = json.loads(f.read_text(encoding="utf-8-sig")).get("mcpServers", {}).get("parloir", {}).get("args") \
+            == commande_mcp("Antigravity")[1:]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not deja:
+        brancher_logiciel("antigravity", "Antigravity")
+    subprocess.Popen([exe], cwd=str(Path.home()), env=chemins.env_propre(),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                     **({"creationflags": SANS_FENETRE} if chemins.WINDOWS else {"start_new_session": True}))
+    return {"ok": True, "branche_maintenant": not deja}
+
+
 def lancer_agent(nom):
+    if nom == "antigravity":
+        return lancer_antigravity()
     exe = trouver(nom)
     if not exe:
         raise RuntimeError(f"{nom} n'est pas installé")
@@ -321,7 +352,13 @@ def mention_seule(cle_fournisseur, cfg=None):
     return bool(FOURNISSEURS[cle_fournisseur].get("mention")) if choix is None else bool(choix)
 
 
-def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None):
+def voit_images(cle_fournisseur, cfg=None):
+    cfg = cfg if cfg is not None else chemins.lire_config()
+    choix = cfg.get("images", {}).get(cle_fournisseur)
+    return bool(FOURNISSEURS[cle_fournisseur].get("images")) if choix is None else bool(choix)
+
+
+def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None, images=None):
     f = FOURNISSEURS.get(cle_fournisseur)
     if not f:
         raise RuntimeError("fournisseur inconnu")
@@ -335,7 +372,10 @@ def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None):
     mentions = cfg.get("mention", {})
     if mention is not None:
         mentions[cle_fournisseur] = bool(mention)
-    chemins.ecrire_config({"cles": cles, "modeles": modeles, "mention": mentions})
+    vision = cfg.get("images", {})
+    if images is not None:
+        vision[cle_fournisseur] = bool(images)
+    chemins.ecrire_config({"cles": cles, "modeles": modeles, "mention": mentions, "images": vision})
     if f["cle"] and not cles.get(cle_fournisseur):
         raise RuntimeError(f"Colle d'abord ta clé API {f['nom']}")
     arreter_invite(cle_fournisseur)
@@ -343,7 +383,8 @@ def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None):
     if f["cle"]:
         e[f["cle"]] = cles[cle_fournisseur]
     args = [cle_fournisseur, "--modele", modeles.get(cle_fournisseur) or f["modele"],
-            "--mention" if mention_seule(cle_fournisseur) else "--toujours"]
+            "--mention" if mention_seule(cle_fournisseur) else "--toujours",
+            "--images" if voit_images(cle_fournisseur) else "--sans-images"]
     cmd = [sys.executable, "--invite", *args] if chemins.FIGE else [sys.executable, str(chemins.ICI / "invite.py"), *args]
     chemins.DONNEES.mkdir(parents=True, exist_ok=True)
     journal = chemins.DONNEES / f"invite-{cle_fournisseur}.log"
@@ -569,7 +610,7 @@ def action(nom, d):
     if nom == "lancer":
         return lancer_agent(d.get("ia", ""))
     if nom == "inviter":
-        return lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"), d.get("mention"))
+        return lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"), d.get("mention"), d.get("images"))
     if nom == "brancher_logiciel":
         return brancher_logiciel(d.get("logiciel", ""), d.get("nom"))
     if nom == "renvoyer":
