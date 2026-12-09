@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import chemins
@@ -40,6 +41,8 @@ ap.add_argument("--url", help="URL de base de l'API (…/v1)")
 ap.add_argument("--modele", help="nom du modèle")
 ap.add_argument("--cle-env", help="variable d'environnement contenant la clé API")
 ap.add_argument("--personnalite", default="", help="consigne de caractère en plus (facultatif)")
+ap.add_argument("--mention", action="store_true", help="ne répondre qu'aux messages qui contiennent @Nom (défaut pour Grok)")
+ap.add_argument("--toujours", action="store_true", help="répondre aussi sans @Nom (défaut pour les autres)")
 ap.add_argument("--parloir", default=os.environ.get("PARLOIR_URL", f"http://127.0.0.1:{chemins.port()}"))
 a = ap.parse_args()
 
@@ -51,6 +54,9 @@ CLE_ENV = a.cle_env if a.cle_env is not None else (p[3] or "")
 CLE = os.environ.get(CLE_ENV, "") if CLE_ENV else ""
 PARLOIR = a.parloir.rstrip("/")
 SILENCE = "[silence]"
+# Grok ne parle que quand on l'appelle : chaque réponse coûte, et il a tendance à intervenir partout.
+MENTION_SEULE = a.mention or (a.profil == "grok" and not a.toujours)
+SESSION = ""   # attribuée par le parloir à l'entrée
 
 if not URL or not MODELE:
     sys.exit("Indique un profil (ex. « grok ») ou bien --url et --modele.")
@@ -107,13 +113,16 @@ def demander_au_modele(historique):
 
 
 def concerne_moi(nouveaux):
-    """Faut-il solliciter le modèle ? Non si l'humain parle uniquement à d'autres (@Autre sans @moi)."""
+    """Faut-il solliciter le modèle ? Non si l'humain parle uniquement à d'autres (@Autre sans @moi).
+    En mode « mention seule », uniquement si un message contient @Nom."""
     for m in nouveaux:
         if m.get("importe"):
             continue
         t = m["texte"]
         if f"@{NOM}".lower() in t.lower():
             return True
+        if MENTION_SEULE:
+            continue
         if m["auteur"] == "Toi" and not t.lstrip().startswith("@"):
             return True
         if m["auteur"] != "Toi":
@@ -121,20 +130,31 @@ def concerne_moi(nouveaux):
     return False
 
 
+def peut_parler(h):
+    """Pause et plafond : on ne dépense pas un appel d'API pour une réponse qui serait refusée."""
+    if h.get("pause"):
+        return False
+    return not (h.get("max_ia") and h.get("ia_daffilee", 0) >= h["max_ia"])
+
+
 def main():
+    global NOM, SESSION
     try:
         http("GET", f"{PARLOIR}/api/presence", delai=3)
     except Exception:
         sys.exit(f"Le parloir n'est pas joignable sur {PARLOIR}. Lance d'abord : python3 serveur.py")
 
-    http("POST", f"{PARLOIR}/api/entrer", {"nom": NOM, "modele": MODELE})
+    r = http("POST", f"{PARLOIR}/api/entrer", {"nom": NOM, "modele": MODELE})
+    NOM, SESSION = r.get("nom") or NOM, r.get("session") or ""
     h = http("GET", f"{PARLOIR}/api/messages?depuis=0")
     historique, dernier = h["messages"], h["dernier"]
-    print(f"{NOM} ({MODELE}) est dans le parloir : {PARLOIR}  — Ctrl+C pour sortir.", flush=True)
+    print(f"{NOM} ({MODELE}) est dans le parloir : {PARLOIR}"
+          f"{' — répond seulement à @' + NOM if MENTION_SEULE else ''}  — Ctrl+C pour sortir.", flush=True)
 
     try:
         while True:
-            h = http("GET", f"{PARLOIR}/api/messages?depuis={dernier}&attendre=45&sauf={NOM}&nom={NOM}", delai=60)
+            h = http("GET", f"{PARLOIR}/api/messages?depuis={dernier}&attendre=45&session={SESSION}"
+                            f"&nom={urllib.parse.quote(NOM)}", delai=60)
             recus = h["messages"]
             idx = [i for i, m in enumerate(recus) if m.get("nouvelle")]
             if idx:   # nouvelle conversation (ou reprise depuis la mémoire) : on repart de là
@@ -146,12 +166,14 @@ def main():
                 continue
             if any(m["auteur"] == "Toi" and m["texte"].strip().lower().startswith("/quitter") for m in nouveaux):
                 break
-            if not concerne_moi(nouveaux):
+            if not concerne_moi(nouveaux) or not peut_parler(h):
                 continue
             time.sleep(2)   # laisse les autres finir d'écrire, pour répondre à l'ensemble
             h = http("GET", f"{PARLOIR}/api/messages?depuis={dernier}")
             historique += h["messages"]
             dernier = h["dernier"]
+            if not peut_parler(h):   # pause ou plafond arrivés entre-temps : aucun appel d'API
+                continue
             try:
                 reponse = demander_au_modele(historique)
             except Exception as e:
@@ -159,7 +181,7 @@ def main():
                 continue
             if not reponse or reponse.strip() == SILENCE:
                 continue
-            r = http("POST", f"{PARLOIR}/api/messages", {"auteur": NOM, "texte": reponse})
+            r = http("POST", f"{PARLOIR}/api/messages", {"auteur": NOM, "session": SESSION, "texte": reponse})
             if "erreur" in r:
                 print(f"Parloir : {r['erreur']}", file=sys.stderr, flush=True)
     except KeyboardInterrupt:

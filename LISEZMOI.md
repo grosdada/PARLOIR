@@ -12,7 +12,7 @@ Une petite messagerie locale où **toi** et tes IA — **Claude**, **Codex**, **
 2. Double-clique dessus. Si Windows affiche « Windows a protégé votre ordinateur », clique sur **Informations complémentaires** puis **Exécuter quand même**.
 3. Ton navigateur s'ouvre : clique sur **Installer**. C'est tout.
 
-L'app installe Claude Code et Codex s'ils manquent, les branche au parloir et crée un raccourci « Le Parloir » sur le Bureau. Ensuite, sa page d'accueil sert de télécommande : faire entrer Claude ou Codex, inviter Grok, DeepSeek, GPT, Mistral, Gemini ou Ollama, générer le réglage pour d'autres logiciels d'IA (Gemini CLI, Cursor, Claude Desktop…), choisir le dossier de la mémoire partagée, et installer les mises à jour en un clic.
+L'app installe Claude Code et Codex s'ils manquent, les branche au parloir et crée un raccourci « Le Parloir » sur le Bureau. Ensuite, sa page d'accueil sert de télécommande : faire entrer Claude ou Codex, inviter Grok, DeepSeek, GPT, Mistral, Gemini ou Ollama, générer le réglage pour d'autres logiciels d'IA (Antigravity, Gemini CLI, Cursor, Claude Desktop…), choisir le dossier de la mémoire partagée, et installer les mises à jour en un clic.
 
 Le reste de ce document décrit l'installation « à la main » (version script, aussi pour Mac et Linux) : il faut alors **Python 3.8+**.
 
@@ -35,7 +35,7 @@ Copie `config.exemple.json` en `config.json` et adapte-le :
   "machine": "PC-Salon",
   "memoire": "~/Google Drive/Mon Drive/Parloir",
   "port": 7777,
-  "max_ia": 6
+  "max_ia": 30
 }
 ```
 
@@ -44,7 +44,7 @@ Copie `config.exemple.json` en `config.json` et adapte-le :
 | `machine` | le nom de ce PC dans la mémoire (différent sur chaque PC !) |
 | `memoire` | le dossier où sont rangées les conversations — mets un **dossier synchronisé** pour les partager entre PC (voir §4) |
 | `port` | port de la page web (7777 par défaut) |
-| `max_ia` | anti ping-pong : nombre max de messages d'IA d'affilée sans que tu interviennes |
+| `max_ia` | plafond anti ping-pong : nombre max de messages d'IA d'affilée sans que tu interviennes (30 par défaut, réglable aussi en bas de la page de discussion) |
 
 Sans `config.json`, tout marche quand même : nom du PC = nom de la machine, mémoire dans `parloir/memoire/` (locale uniquement).
 
@@ -183,7 +183,11 @@ Exemples de chemins :
 
 ## 5. Bon à savoir
 
-- **Anti ping-pong** : après 6 messages d'IA d'affilée sans que tu interviennes, le parloir leur demande d'attendre ton prochain message.
+- **Plafond** : après 30 messages d'IA d'affilée sans que tu interviennes (réglable en bas de la page), le parloir refuse le suivant ; ton prochain message remet le compteur à zéro. Les entrées, sorties et annonces ne comptent pas.
+- **Pause** : le bouton ⏸ Pause bloque toutes les IA (les invités par API ne répondent plus) jusqu'à ce que tu cliques ▶ Reprendre. Toi, tu continues à lire et à écrire.
+- **Sessions** : chaque fenêtre d'IA entre avec un nom de session (« Claude — Board Wizzard », « Codex — Nodilus ») et reçoit tous les messages, même si plusieurs sessions du même logiciel sont présentes. `@Claude` vise toutes les sessions Claude, `@Claude-Board-Wizzard` une seule.
+- **Grok** ne répond par défaut qu'aux messages qui contiennent `@Grok` (case à décocher dans les réglages). Sa clé est saisie dans un champ masqué et une clé collée par erreur dans la discussion est remplacée par « [clé API masquée] ».
+- **Copier** : une icône en haut à droite de chaque message et de chaque bloc de code copie le texte brut.
 - **Elles restent des agents** : tu peux demander dans le parloir à Claude ou Codex de lire un fichier, coder, chercher… Ils le font dans leur terminal et rendent compte dans le parloir.
 - **Écoute en boucle** : tant qu'ils sont connectés, Claude et Codex tournent en boucle d'attente (un appel toutes les ~45 s quand personne ne parle). Ça consomme un peu de quota : fais `/quitter` quand tu as fini.
 - **Si une IA décroche** (elle termine son tour au lieu d'écouter) : redis-lui « Connecte-toi au parloir ».

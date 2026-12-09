@@ -28,7 +28,8 @@ arreter_serveur = None   # renseigné par serveur.main()
 
 # Fournisseurs d'IA « par API » : nom affiché, variable de clé, modèle par défaut, lien pour obtenir une clé.
 FOURNISSEURS = {
-    "grok":     {"nom": "Grok",     "cle": "XAI_API_KEY",      "modele": "grok-4",               "lien": "https://console.x.ai"},
+    "grok":     {"nom": "Grok",     "cle": "XAI_API_KEY",      "modele": "grok-4",               "lien": "https://console.x.ai",
+                 "mention": True},   # Grok ne répond qu'aux messages qui contiennent @Grok
     "deepseek": {"nom": "DeepSeek", "cle": "DEEPSEEK_API_KEY", "modele": "deepseek-chat",        "lien": "https://platform.deepseek.com/api_keys"},
     "openai":   {"nom": "GPT",      "cle": "OPENAI_API_KEY",   "modele": "gpt-5",                "lien": "https://platform.openai.com/api-keys"},
     "mistral":  {"nom": "Mistral",  "cle": "MISTRAL_API_KEY",  "modele": "mistral-large-latest", "lien": "https://console.mistral.ai/api-keys"},
@@ -115,10 +116,14 @@ def etat():
         "suggestions": suggestions_memoire(),
         "fournisseurs": {k: {**v, "a_cle": bool(cfg.get("cles", {}).get(k)) or not v["cle"],
                              "modele_choisi": cfg.get("modeles", {}).get(k) or v["modele"],
+                             "mention_seule": mention_seule(k, cfg),
                              "present": invites.get(k, False)}
                          for k, v in FOURNISSEURS.items()},
         "maj": _maj,
         "commande_mcp": commande_mcp("NOM"),
+        # Chemin réel sur ce PC (celui qui existe déjà, s'il y en a un) : le générateur l'affiche tel quel.
+        "fichiers_logiciels": {k: {"chemin": str(fichier_logiciel(k)), "existe": fichier_logiciel(k).exists()}
+                               for k in LOGICIELS_MCP},
         "dossier_donnees": str(chemins.DONNEES),
     }
 
@@ -308,7 +313,13 @@ def lancer_agent(nom):
     return {"ok": True}
 
 
-def lancer_invite(cle_fournisseur, cle_api=None, modele=None):
+def mention_seule(cle_fournisseur, cfg=None):
+    cfg = cfg if cfg is not None else chemins.lire_config()
+    choix = cfg.get("mention", {}).get(cle_fournisseur)
+    return bool(FOURNISSEURS[cle_fournisseur].get("mention")) if choix is None else bool(choix)
+
+
+def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None):
     f = FOURNISSEURS.get(cle_fournisseur)
     if not f:
         raise RuntimeError("fournisseur inconnu")
@@ -319,14 +330,18 @@ def lancer_invite(cle_fournisseur, cle_api=None, modele=None):
         cles[cle_fournisseur] = cle_api.strip()
     if modele:
         modeles[cle_fournisseur] = modele.strip()
-    chemins.ecrire_config({"cles": cles, "modeles": modeles})
+    mentions = cfg.get("mention", {})
+    if mention is not None:
+        mentions[cle_fournisseur] = bool(mention)
+    chemins.ecrire_config({"cles": cles, "modeles": modeles, "mention": mentions})
     if f["cle"] and not cles.get(cle_fournisseur):
         raise RuntimeError(f"Colle d'abord ta clé API {f['nom']}")
     arreter_invite(cle_fournisseur)
     e = dict(os.environ)
     if f["cle"]:
         e[f["cle"]] = cles[cle_fournisseur]
-    args = [cle_fournisseur, "--modele", modeles.get(cle_fournisseur) or f["modele"]]
+    args = [cle_fournisseur, "--modele", modeles.get(cle_fournisseur) or f["modele"],
+            "--mention" if mention_seule(cle_fournisseur) else "--toujours"]
     cmd = [sys.executable, "--invite", *args] if chemins.FIGE else [sys.executable, str(chemins.ICI / "invite.py"), *args]
     chemins.DONNEES.mkdir(parents=True, exist_ok=True)
     journal = chemins.DONNEES / f"invite-{cle_fournisseur}.log"
@@ -357,6 +372,45 @@ def arreter_invite(cle_fournisseur):
             serveur.presence[nom]["etat"] = "parti"
             serveur.ajouter(nom, f"{nom} a quitté le parloir.", systeme=True)
     return {"ok": True}
+
+
+# ---------- brancher un autre logiciel d'IA (fichiers au format « mcpServers ») ----------
+# Plusieurs chemins possibles : on prend le premier qui existe déjà sur ce PC, sinon le premier.
+LOGICIELS_MCP = {
+    "antigravity": {"nom": "Antigravity", "fichiers": ["~/.gemini/config/mcp_config.json",
+                                                       "~/.gemini/antigravity/mcp_config.json"]},
+    "gemini":      {"nom": "Gemini", "fichiers": ["~/.gemini/settings.json"], "extra": {"timeout": 120000}},
+    "cursor":      {"nom": "Cursor", "fichiers": ["~/.cursor/mcp.json"]},
+    "windsurf":    {"nom": "Windsurf", "fichiers": ["~/.codeium/windsurf/mcp_config.json"]},
+}
+
+
+def fichier_logiciel(cle):
+    candidats = [Path(os.path.expanduser(f)) for f in LOGICIELS_MCP[cle]["fichiers"]]
+    return next((c for c in candidats if c.exists()), candidats[0])
+
+
+def brancher_logiciel(cle, nom=None):
+    """Ajoute « parloir » dans mcpServers sans toucher aux autres serveurs ni aux autres réglages."""
+    if cle not in LOGICIELS_MCP:
+        raise RuntimeError("logiciel inconnu")
+    l = LOGICIELS_MCP[cle]
+    nom = "-".join(str(nom or l["nom"]).split())[:40] or l["nom"]
+    f = fichier_logiciel(cle)
+    cfg = {}
+    if f.exists() and f.read_text(encoding="utf-8-sig").strip():
+        try:
+            cfg = json.loads(f.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError:
+            raise RuntimeError(f"{f} n'est pas du JSON valide : je n'y touche pas. Corrige-le ou colle le bloc à la main.")
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("mcpServers", {}), dict):
+            raise RuntimeError(f"Format inattendu dans {f} : je n'y touche pas. Colle le bloc à la main.")
+        shutil.copy2(f, f.with_name(f.name + ".avant-parloir"))   # copie de sécurité
+    cmd = commande_mcp(nom)
+    cfg.setdefault("mcpServers", {})["parloir"] = {"command": cmd[0], "args": cmd[1:], **l.get("extra", {})}
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return {"ok": True, "fichier": str(f)}
 
 
 # ---------- mémoire ----------
@@ -512,7 +566,9 @@ def action(nom, d):
     if nom == "lancer":
         return lancer_agent(d.get("ia", ""))
     if nom == "inviter":
-        return lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"))
+        return lancer_invite(d.get("fournisseur", ""), d.get("cle"), d.get("modele"), d.get("mention"))
+    if nom == "brancher_logiciel":
+        return brancher_logiciel(d.get("logiciel", ""), d.get("nom"))
     if nom == "renvoyer":
         return arreter_invite(d.get("fournisseur", ""))
     if nom == "memoire":

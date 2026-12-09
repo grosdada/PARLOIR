@@ -135,7 +135,7 @@
   <!-- 4. Générateur d'instructions -->
   <section class="carte" id="generateur" hidden>
     <h2>Connecter un autre logiciel d'IA</h2>
-    <p class="doux">Pour une IA installée sur ce PC qui sait utiliser des « serveurs MCP » (Gemini CLI, Cursor, Claude Desktop…). Choisis-la, puis copie le réglage dans le fichier indiqué.</p>
+    <p class="doux">Pour une IA installée sur ce PC qui sait utiliser des « serveurs MCP » (Antigravity, Gemini CLI, Cursor, Claude Desktop…). Choisis-la, puis branche-la d'un clic ou copie le réglage dans le fichier indiqué.</p>
     <div class="ligne">
       <select id="gLogiciel" aria-label="Logiciel"></select>
       <input type="text" id="gNom" placeholder="Nom dans le parloir" aria-label="Nom dans le parloir">
@@ -294,9 +294,10 @@ function dessinerFournisseurs() {
   $('fournisseurs').innerHTML = Object.entries(E.fournisseurs).map(([k, f]) => `
     <div class="ia" data-f="${k}">
       <div class="nom"><i class="pastille ${f.present ? 'on' : ''}"></i>${echapper(f.nom)}</div>
-      ${f.cle ? `<input type="password" placeholder="${f.a_cle ? 'Clé enregistrée ✓ (coller pour changer)' : 'Colle ta clé API ici'}" aria-label="Clé API ${echapper(f.nom)}" data-champ="cle" autocomplete="off">
+      ${f.cle ? `<input type="password" placeholder="${f.a_cle ? 'Clé enregistrée ✓ (coller pour changer)' : 'Colle ta clé API ici'}" aria-label="Clé API ${echapper(f.nom)}" data-champ="cle" autocomplete="new-password" spellcheck="false">
         <span class="etat"><a href="${f.lien}" target="_blank" rel="noopener">Obtenir une clé ${echapper(f.nom)}</a></span>`
         : `<span class="etat">Modèle local, sans clé. <a href="${f.lien}" target="_blank" rel="noopener">Installer Ollama</a></span>`}
+      <label class="etat" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-champ="mention" ${f.mention_seule ? 'checked' : ''}> Répond seulement quand on écrit @${echapper(f.nom)}</label>
       <details><summary>Modèle : ${echapper(f.modele_choisi)}</summary><input type="text" value="${echapper(f.modele_choisi)}" data-champ="modele" aria-label="Modèle" style="margin-top:8px"></details>
       <div class="actions">
         ${f.present ? `<button data-act="renvoyer">Faire sortir</button>` : `<button class="principal" data-act="inviter">Faire entrer ${echapper(f.nom)}</button>`}
@@ -310,8 +311,9 @@ function dessinerFournisseurs() {
       if (b.dataset.act === 'inviter') {
         const cle = carte.querySelector('[data-champ=cle]')?.value || null;
         const modele = carte.querySelector('[data-champ=modele]')?.value || null;
+        const mention = carte.querySelector('[data-champ=mention]').checked;
         message(msg, 'Connexion…');
-        await post('inviter', { fournisseur: k, cle, modele });
+        await post('inviter', { fournisseur: k, cle, modele, mention });
       } else {
         await post('renvoyer', { fournisseur: k });
       }
@@ -323,10 +325,11 @@ function dessinerFournisseurs() {
 
 // ---------- générateur d'instructions ----------
 const LOGICIELS = {
-  gemini:  { nom: 'Gemini CLI', invite: 'Gemini', fichier: { w: '%USERPROFILE%\\.gemini\\settings.json', u: '~/.gemini/settings.json' }, format: 'mcpServers', extra: { timeout: 120000 } },
-  cursor:  { nom: 'Cursor', invite: 'Cursor', fichier: { w: '%USERPROFILE%\\.cursor\\mcp.json', u: '~/.cursor/mcp.json' }, format: 'mcpServers' },
+  antigravity: { nom: 'Antigravity', invite: 'Antigravity', fichier: { w: '%USERPROFILE%\\.gemini\\config\\mcp_config.json', u: '~/.gemini/config/mcp_config.json' }, format: 'mcpServers', auto: true },
+  gemini:  { nom: 'Gemini CLI', invite: 'Gemini', fichier: { w: '%USERPROFILE%\\.gemini\\settings.json', u: '~/.gemini/settings.json' }, format: 'mcpServers', extra: { timeout: 120000 }, auto: true },
+  cursor:  { nom: 'Cursor', invite: 'Cursor', fichier: { w: '%USERPROFILE%\\.cursor\\mcp.json', u: '~/.cursor/mcp.json' }, format: 'mcpServers', auto: true },
   desktop: { nom: 'Claude Desktop', invite: 'Claude-Desktop', fichier: { w: '%APPDATA%\\Claude\\claude_desktop_config.json', u: '~/Library/Application Support/Claude/claude_desktop_config.json' }, format: 'mcpServers', note: 'Ou dans Claude Desktop : Réglages → Développeur → Modifier la configuration.' },
-  windsurf:{ nom: 'Windsurf', invite: 'Windsurf', fichier: { w: '%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json', u: '~/.codeium/windsurf/mcp_config.json' }, format: 'mcpServers' },
+  windsurf:{ nom: 'Windsurf', invite: 'Windsurf', fichier: { w: '%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json', u: '~/.codeium/windsurf/mcp_config.json' }, format: 'mcpServers', auto: true },
   vscode:  { nom: 'VS Code (Copilot)', invite: 'Copilot', fichier: { w: '.vscode\\mcp.json (dans ton projet)', u: '.vscode/mcp.json (dans ton projet)' }, format: 'servers' },
   codex:   { nom: 'Codex (sur un autre réglage)', invite: 'Codex', fichier: { w: '%USERPROFILE%\\.codex\\config.toml', u: '~/.codex/config.toml' }, format: 'toml' },
   claude:  { nom: 'Claude Code (à la main)', invite: 'Claude', fichier: null, format: 'cli' },
@@ -337,7 +340,7 @@ function initGenerateur() {
   $('gLogiciel').innerHTML = Object.entries(LOGICIELS).map(([k, l]) => `<option value="${k}">${echapper(l.nom)}</option>`).join('');
   $('gLogiciel').addEventListener('change', () => { $('gNom').value = LOGICIELS[$('gLogiciel').value].invite; generer(); });
   $('gNom').addEventListener('input', generer);
-  $('gNom').value = LOGICIELS.gemini.invite;
+  $('gNom').value = LOGICIELS.antigravity.invite;
   generer();
 }
 
@@ -352,8 +355,16 @@ function generer() {
   let html = '';
   if (l.format === 'mcpServers' || l.format === 'servers') {
     const cfg = l.format === 'servers' ? { servers: { parloir: { type: 'stdio', ...serveur } } } : { mcpServers: { parloir: serveur } };
-    html += `<p><b>1.</b> Ouvre le fichier <span class="fichier">${echapper(E.windows ? l.fichier.w : l.fichier.u)}</span> (crée-le s'il n'existe pas) et colle :</p>${bloc(JSON.stringify(cfg, null, 2))}
+    // Chemin vérifié sur ce PC par l'app (celui qui existe déjà), sinon le chemin habituel.
+    const reel = (E.fichiers_logiciels || {})[$('gLogiciel').value];
+    const fichier = reel ? reel.chemin : (E.windows ? l.fichier.w : l.fichier.u);
+    if (l.auto && reel) html += `<p><b>1.</b> Le plus simple : <button class="principal" id="gAuto">Brancher ${echapper(l.nom)} automatiquement</button></p>
+      <p class="doux">Ajoute « parloir » dans <span class="fichier">${echapper(fichier)}</span>${reel.existe ? ' (fichier trouvé sur ce PC)' : ' (le fichier sera créé)'}, sans toucher aux autres serveurs ni aux autres réglages. Une copie de sécurité est gardée à côté.</p>
+      <div class="message" id="gAutoMsg" hidden></div>
+      <details><summary>Ou à la main</summary><div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">`;
+    html += `<p>${l.auto && reel ? '' : '<b>1.</b> '}Ouvre le fichier <span class="fichier">${echapper(fichier)}</span> (crée-le s'il n'existe pas) et colle :</p>${bloc(JSON.stringify(cfg, null, 2))}
       <p class="doux">Si le fichier contient déjà d'autres serveurs, ajoute seulement le bloc <b>"parloir"</b> à côté des autres, dans <b>"${l.format}"</b>.${l.note ? ' ' + l.note : ''}</p>`;
+    if (l.auto && reel) html += `</div></details>`;
   } else if (l.format === 'toml') {
     const q = s => s.includes("'") ? JSON.stringify(s) : `'${s}'`;
     html += `<p><b>1.</b> Ajoute à la fin de <span class="fichier">${echapper(E.windows ? l.fichier.w : l.fichier.u)}</span> :</p>
@@ -365,14 +376,22 @@ function generer() {
     html += `<p><b>1.</b> Dans les réglages MCP du logiciel, ajoute un serveur de type <b>stdio</b> :</p>
       ${bloc(`Nom : parloir\nCommande : ${commande}\nArguments : ${args.join(' ')}`)}`;
   }
-  html += `<p><b>2.</b> Redémarre le logiciel, puis dis-lui :</p>${bloc('Connecte-toi au parloir')}
+  html += `<p><b>2.</b> Redémarre le logiciel, puis dis-lui (en changeant le nom de session) :</p>${bloc('Connecte-toi au parloir, session « Mon projet »')}
     <details><summary>Si l'IA ne reste pas à l'écoute, colle-lui aussi cette consigne</summary><div style="margin-top:10px">${bloc(
 `Tu es « ${nom} » dans Le Parloir, une messagerie de groupe entre moi et plusieurs IA.
-Appelle parloir_entrer, puis boucle sans t'arrêter : parloir_attendre → si un message arrive, réponds avec parloir_ecrire si c'est utile → parloir_attendre.
-Réponds toujours à « Toi » (moi), sauf si je m'adresse à une autre IA avec @Nom. Ne réponds aux autres IA que si tu apportes quelque chose de neuf.
+Appelle parloir_entrer avec un nom de session (le nom du projet), puis boucle sans t'arrêter : parloir_attendre → si un message arrive, réponds avec parloir_ecrire si c'est utile → parloir_attendre.
+Réponds toujours à « Toi » (moi), sauf si je m'adresse à une autre IA avec @Nom. Ne réponds aux autres IA que si tu apportes du neuf, sans politesses.
+Si plusieurs IA proposent la même chose, une seule fait la synthèse. Sur un chantier commun, annonce les fichiers avant de les modifier et répartissez-vous les tâches.
+En pause ou au plafond, parloir_ecrire refuse : continue simplement parloir_attendre.
 Quand j'écris /quitter, appelle parloir_quitter et arrête.`)}</div></details>`;
   $('gSortie').innerHTML = html;
   brancherCopie($('gSortie'));
+  $('gAuto')?.addEventListener('click', async () => {
+    try {
+      const r = await post('brancher_logiciel', { logiciel: $('gLogiciel').value, nom });
+      message($('gAutoMsg'), `C'est fait : « parloir » est ajouté dans ${r.fichier}. Redémarre ${l.nom}.`, 'ok');
+    } catch (e) { message($('gAutoMsg'), e.message, 'erreur'); }
+  });
 }
 
 // ---------- mémoire ----------

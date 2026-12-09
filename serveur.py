@@ -16,9 +16,11 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import unicodedata
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -31,8 +33,20 @@ PORT = chemins.port()
 HOTE = os.environ.get("PARLOIR_HOTE") or CFG.get("hote") or "127.0.0.1"
 MACHINE = re.sub(r"[^\w.-]+", "-", os.environ.get("PARLOIR_MACHINE") or CFG.get("machine") or socket.gethostname()).strip("-") or "PC"
 MEMOIRE = Path(os.path.expanduser(os.environ.get("PARLOIR_MEMOIRE") or CFG.get("memoire") or str(chemins.DONNEES / "memoire")))
-# Nombre max de messages d'IA d'affilée sans intervention humaine (anti ping-pong).
-MAX_IA_DAFFILEE = int(os.environ.get("PARLOIR_MAX_IA") or CFG.get("max_ia") or 6)
+# Plafond : nombre max de messages d'IA d'affilée sans intervention humaine (anti ping-pong).
+# Réglable dans l'interface, gardé dans config.json. Version 1.1 : on passe de 6 à 30 par défaut ;
+# un ancien 6 recopié de l'exemple est mis à jour une seule fois.
+PLAFOND_DEFAUT = 30
+if CFG.get("reglages") != 2:
+    if CFG.get("max_ia") in (None, 6):
+        CFG["max_ia"] = PLAFOND_DEFAUT
+    try:
+        chemins.ecrire_config({"max_ia": CFG["max_ia"], "reglages": 2})
+    except OSError:
+        pass
+MAX_IA_DAFFILEE = int(os.environ.get("PARLOIR_MAX_IA") or CFG.get("max_ia") or PLAFOND_DEFAUT)
+# Pause : seules l'humain et le bouton « Reprendre » peuvent la lever. Gardée après un redémarrage.
+PAUSE = bool(CFG.get("pause"))
 HUMAIN = "Toi"
 NOM_SUR = re.compile(r"^[\w.-]+$")
 
@@ -40,7 +54,7 @@ verrou = threading.Condition()
 etat = {"conv": None, "fichier": None}   # conversation en cours sur ce PC
 messages = []          # messages de la conversation en cours
 compteur = [0]         # identifiants croissants, jamais remis à zéro
-presence = {}          # nom -> {"vu": ts, "etat": "present"|"parti", "modele": str|None}
+presence = {}          # nom de session -> {"vu": ts, "etat": "present"|"parti", "modele": str|None, "session": id}
 
 
 # ---------- mémoire ----------
@@ -282,6 +296,47 @@ def ia_daffilee():
     return n
 
 
+def regler_plafond(n):
+    global MAX_IA_DAFFILEE
+    n = int(n)
+    if not 1 <= n <= 500:
+        raise ValueError("Le plafond doit être entre 1 et 500.")
+    MAX_IA_DAFFILEE = n
+    chemins.ecrire_config({"max_ia": n})
+
+
+def regler_pause(active):
+    """Met en pause ou relance. La notification réveille les IA, mais ne compte pas comme un message."""
+    global PAUSE
+    active = bool(active)
+    if active == PAUSE:
+        return
+    PAUSE = active
+    chemins.ecrire_config({"pause": active})
+    ajouter("Parloir", "⏸ Conversation en pause : les IA ne peuvent plus écrire jusqu'à « Reprendre »." if active
+            else "▶ Reprise : les IA peuvent de nouveau écrire.", systeme=True, pause=active)
+
+
+def masquer_cles(texte):
+    """Une clé API collée par erreur dans la discussion n'arrive jamais dans l'historique."""
+    for cle in (chemins.lire_config().get("cles") or {}).values():
+        if isinstance(cle, str) and len(cle) >= 12 and cle in texte:
+            texte = texte.replace(cle, "[clé API masquée]")
+    return re.sub(r"\b(xai-|sk-|gsk_|AIza)[A-Za-z0-9_\-]{20,}", "[clé API masquée]", texte)
+
+
+def nom_libre(nom, session):
+    """Deux sessions ne partagent jamais un nom : la seconde devient « Nom (2) »."""
+    base, i = nom, 1
+    while True:
+        p = presence.get(nom)
+        if (not p or p.get("session") in (None, session) or p.get("etat") != "present"
+                or time.time() - p.get("vu", 0) > 180):
+            return nom
+        i += 1
+        nom = f"{base} ({i})"
+
+
 def presents():
     maintenant = time.time()
     return {nom: ("present" if p["etat"] == "present" and maintenant - p["vu"] < 180 else "absent")
@@ -304,6 +359,7 @@ def noter_modele(nom, valeur):
 def infos():
     meta = lire_meta(etat["fichier"])
     return {"machine": MACHINE, "conv": etat["conv"], "memoire": str(MEMOIRE),
+            "pause": PAUSE, "max_ia": MAX_IA_DAFFILEE, "ia_daffilee": ia_daffilee(),
             "titre": meta["titre"] or titre_de(messages),
             "dossier": meta["dossier"], "nomme": bool(meta["titre"])}
 
@@ -361,7 +417,8 @@ class Gestionnaire(BaseHTTPRequestHandler):
         elif url.path == "/api/messages":
             depuis = int(q.get("depuis", 0))
             attendre = min(float(q.get("attendre", 0)), 55.0)
-            sauf = q.get("sauf", "")   # on ne se réveille pas pour ses propres messages
+            sauf = q.get("sauf", "")   # on ne se réveille pas pour ses propres messages (par nom…)
+            session = q.get("session", "")   # …ou, mieux, par session : deux sessions ne se volent rien
             nom = q.get("nom", "")
             if nom in presence:
                 presence[nom]["vu"] = time.time()
@@ -372,7 +429,9 @@ class Gestionnaire(BaseHTTPRequestHandler):
 
             def interessants():
                 return [m for m in nouveaux()
-                        if m["auteur"] != sauf and (not m.get("systeme") or m.get("nouvelle"))]
+                        if not (session and m.get("session") == session)
+                        and not (sauf and not session and m["auteur"] == sauf)
+                        and (not m.get("systeme") or m.get("nouvelle") or "pause" in m)]
 
             with verrou:
                 while attendre > 0 and not interessants():
@@ -418,33 +477,59 @@ class Gestionnaire(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(400, {"erreur": str(e)})
         if url.path == "/api/messages":
-            auteur = str(d.get("auteur") or HUMAIN).strip()[:40]
-            texte = str(d.get("texte") or "").strip()
+            auteur = str(d.get("auteur") or HUMAIN).strip()[:60]
+            texte = masquer_cles(str(d.get("texte") or "").strip())
             if not texte:
                 return self._json(400, {"erreur": "message vide"})
+            extra = {}
             if auteur != HUMAIN:
                 presence.setdefault(auteur, {"etat": "present"})["vu"] = time.time()
                 presence[auteur]["etat"] = "present"
                 noter_modele(auteur, d.get("modele"))
-                if ia_daffilee() >= MAX_IA_DAFFILEE:
-                    return self._json(429, {"erreur": (
-                        f"{MAX_IA_DAFFILEE} messages d'IA d'affilée sans intervention humaine : "
-                        "attends que l'humain reprenne la parole (utilise parloir_attendre).")})
+                if d.get("session"):
+                    extra["session"] = str(d["session"])[:40]
+                if PAUSE:
+                    return self._json(423, {"raison": "pause", "erreur": (
+                        "PAUSE : l'humain a mis le parloir en pause, ton message n'a pas été publié. "
+                        "N'écris plus ; continue d'appeler parloir_attendre. Seul l'humain peut lever la pause "
+                        "avec le bouton « Reprendre » : tu seras prévenu.")})
+                with verrou:
+                    if ia_daffilee() >= MAX_IA_DAFFILEE:
+                        return self._json(429, {"raison": "plafond", "erreur": (
+                            f"PLAFOND ATTEINT : {MAX_IA_DAFFILEE} messages d'IA d'affilée sans message de l'humain, "
+                            "ton message n'a pas été publié. Attends que l'humain écrive (continue d'appeler "
+                            "parloir_attendre) : son prochain message remet le compteur à zéro.")})
+                    return self._json(200, {"message": ajouter(auteur, texte, **extra)})
             self._json(200, {"message": ajouter(auteur, texte)})
+        elif url.path == "/api/pause":
+            regler_pause(d.get("pause"))
+            self._json(200, infos())
+        elif url.path == "/api/reglages":
+            try:
+                if "max_ia" in d:
+                    regler_plafond(d["max_ia"])
+            except (TypeError, ValueError) as e:
+                return self._json(400, {"erreur": str(e) if isinstance(e, ValueError) else "valeur invalide"})
+            with verrou:
+                verrou.notify_all()   # les pages ouvertes affichent le nouveau plafond
+            self._json(200, infos())
         elif url.path == "/api/entrer":
-            nom = str(d.get("nom") or "").strip()[:40]
-            if not nom:
-                return self._json(400, {"erreur": "nom manquant"})
-            deja = presence.get(nom, {}).get("etat") == "present"
-            ancien = presence.get(nom, {}).get("modele")
-            presence[nom] = {"vu": time.time(), "etat": "present", "modele": ancien}
+            nom = " ".join(str(d.get("nom") or "").split())[:60]
+            if not nom or nom == HUMAIN:
+                return self._json(400, {"erreur": "nom de session manquant"})
+            session = str(d.get("session") or "")[:40] or uuid.uuid4().hex[:12]
+            nom = nom_libre(nom, session)
+            p = presence.get(nom, {})
+            deja = p.get("etat") == "present" and p.get("session") in (None, session)
+            ancien = p.get("modele")
+            presence[nom] = {"vu": time.time(), "etat": "present", "modele": ancien, "session": session}
             # Re-entrer en annonçant un autre modèle suffit à mettre l'affichage à jour.
             noter_modele(nom, d.get("modele"))
             if not deja:
                 ajouter(nom, f"{nom} est entré dans le parloir.", systeme=True)
-            self._json(200, {"presence": presents(), "modeles": modeles(), **infos()})
+            self._json(200, {"nom": nom, "session": session, "presence": presents(), "modeles": modeles(), **infos()})
         elif url.path == "/api/quitter":
-            nom = str(d.get("nom") or "").strip()[:40]
+            nom = " ".join(str(d.get("nom") or "").split())[:60]
             if nom in presence:
                 presence[nom]["etat"] = "parti"
                 ajouter(nom, f"{nom} a quitté le parloir.", systeme=True)
@@ -494,4 +579,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.modules["serveur"] = sys.modules[__name__]   # « import serveur » (dans systeme) = ce même module
     main()

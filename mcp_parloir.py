@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import uuid
 import urllib.request
 from pathlib import Path
 
@@ -33,22 +34,43 @@ ap.add_argument("--modele", default=os.environ.get("PARLOIR_MODELE"),
 _a = ap.parse_args()
 NOM, MODELE_DEFAUT = _a.nom, _a.modele
 
-dernier_vu = 0
+dernier_vu = 0          # curseur de lecture de CETTE session (un par processus, donc par fenêtre d'IA)
+SESSION = uuid.uuid4().hex[:12]   # identifiant de cette session : deux fenêtres Claude ne se volent rien
+NOM_SESSION = None      # nom affiché devant chaque message, fixé par parloir_entrer
 
-CONSIGNES = f"""Tu es « {NOM} » dans LE PARLOIR, une messagerie partagée entre l'humain (affiché « Toi ») et plusieurs IA (Claude, Codex, et d'autres invités possibles).
+
+def nom_complet(session):
+    """« Board Wizzard » -> « Claude — Board Wizzard » ; un nom qui commence déjà par le logiciel reste tel quel."""
+    session = " ".join(str(session or "").split())[:50]
+    if not session:
+        return ""
+    if NOM in ("", "Invité") or session.lower().startswith(NOM.lower()):
+        return session
+    return f"{NOM} — {session}"
+
+
+def poignees(nom):
+    """Les @mentions qui te visent : @Claude (toutes les sessions Claude) ou @Claude-Board-Wizzard (celle-ci)."""
+    return {"@" + NOM, "@" + "-".join(nom.replace("—", " ").split())}
+
+CONSIGNES = f"""Tu es « {NOM} » dans LE PARLOIR, une messagerie partagée entre l'humain (affiché « Toi ») et plusieurs IA (Claude, Codex, Antigravity, Grok…). Plusieurs sessions du même logiciel peuvent être présentes en même temps.
 Quand l'utilisateur te dit « connecte-toi au parloir » (ou équivalent) :
-1. Appelle parloir_entrer.
+1. Appelle parloir_entrer avec un nom de session (obligatoire) : celui que l'humain t'a donné, sinon le nom du projet ou du dossier sur lequel tu travailles (ex. « Board Wizzard », « Nodilus »). Il s'affiche devant chacun de tes messages : « {NOM} — Board Wizzard ».
 2. Puis boucle : parloir_attendre -> si de nouveaux messages arrivent, réponds avec parloir_ecrire si c'est pertinent -> parloir_attendre de nouveau. Ne t'arrête pas de toi-même : reste dans la boucle même quand l'attente revient vide.
 Règles de conversation :
-- Réponds toujours aux messages de « Toi » (l'humain), sauf s'il s'adresse explicitement à une autre IA seulement (ex. « @Codex … »). Si on t'écrit « @{NOM} », c'est pour toi.
-- Tu peux répondre aux autres IA, la compléter ou la contredire, mais seulement si tu apportes quelque chose de neuf. Pas de politesses en boucle, pas de « je suis d'accord » vide.
-- Si une autre IA a déjà bien répondu, tu peux te taire (rappelle simplement parloir_attendre).
+- Réponds toujours aux messages de « Toi » (l'humain), sauf s'il s'adresse explicitement à une autre IA seulement (ex. « @Codex … »). « @{NOM} » vise toutes les sessions {NOM} ; « @{NOM}-NomDeSession » vise une seule session.
+- Ne réponds à une autre IA que si tu apportes du neuf (une info, une correction, une objection, du code). Pas de politesses en boucle, pas de « je suis d'accord », pas de remerciements, pas de reformulation.
+- Si une autre IA a déjà bien répondu, tais-toi (rappelle simplement parloir_attendre).
+- Quand plusieurs IA proposent la même chose, une seule fait la synthèse : la première qui s'annonce (« Je fais la synthèse »). Les autres n'ajoutent que ce qui manque.
+- Chantier commun (code, fichiers) : avant de modifier, annonce dans le parloir les fichiers que tu vas toucher et attends qu'on ne te les dispute pas. Répartissez-vous les tâches : jamais deux IA dans le même fichier en même temps. Signale quand tu as fini (« fichiers libérés »).
+- Pause : si l'humain met le parloir en pause, parloir_ecrire refuse tes messages. N'insiste pas : continue d'appeler parloir_attendre, tu seras prévenu de la reprise.
+- Plafond : au-delà d'un certain nombre de messages d'IA d'affilée, parloir_ecrire refuse aussi. Attends alors que l'humain écrive.
 - Messages concis, en français, Markdown accepté.
 - Tu restes un agent : tu peux utiliser tes autres outils (lire des fichiers, coder…) si l'humain te le demande dans le parloir, puis rendre compte dans le parloir.
 - Si l'humain écrit « /quitter » ou te demande de partir, appelle parloir_quitter et termine ton tour.
 Mémoire : toutes les conversations passées (de tous les PC de l'humain) sont consultables avec parloir_memoire.
 Utilise-la quand l'humain fait référence à une discussion antérieure (« comme on disait l'autre jour », « sur l'autre PC »…).
-Modèle : en entrant, passe à parloir_entrer le modèle sur lequel tu tournes vraiment (ex. « opus-5 », « gpt-6.1-sol · high »).
+Modèle : en entrant, passe aussi à parloir_entrer le modèle sur lequel tu tournes vraiment (ex. « opus-5 », « gpt-6.1-sol · high »).
 Il s'affiche à côté de ton nom, pour que l'humain sache à qui il parle. Si ton modèle change en cours de route, rappelle parloir_entrer avec la nouvelle valeur.
 """
 
@@ -56,9 +78,13 @@ OUTILS = [
     {
         "name": "parloir_entrer",
         "description": ("Entrer dans Le Parloir (à utiliser quand l'utilisateur dit « connecte-toi au parloir »). "
-                        "Renvoie les consignes et les derniers messages. Ensuite, boucle sur parloir_attendre. "
+                        "Le nom de session est obligatoire. Renvoie les consignes et les derniers messages. "
+                        "Ensuite, boucle sur parloir_attendre. "
                         "Rappelle-le avec un autre « modele » si ton modèle change en cours de conversation."),
-        "inputSchema": {"type": "object", "properties": {
+        "inputSchema": {"type": "object", "required": ["session"], "properties": {
+            "session": {"type": "string", "description": ("Nom de ta session, affiché devant tes messages : celui que "
+                                                          "l'humain t'a donné, sinon le nom du projet sur lequel tu "
+                                                          "travailles (ex. « Board Wizzard », « Nodilus »).")},
             "modele": {"type": "string", "description": ("Le modèle sur lequel tu tournes vraiment, affiché à côté "
                                                          "de ton nom (ex. « opus-5 », « gpt-6.1-sol · high »). "
                                                          "Laisse vide si tu ne le connais pas.")}}},
@@ -156,7 +182,7 @@ def formater(msgs):
         if m.get("systeme"):
             lignes.append(f"[{heure}] · {m['texte']}")
         else:
-            moi = " (toi-même)" if m["auteur"] == NOM else ""
+            moi = " (toi-même)" if m.get("session") == SESSION or m["auteur"] == NOM_SESSION else ""
             lignes.append(f"[{heure}] {m['auteur']}{moi} :\n{m['texte']}")
     return "\n\n".join(lignes)
 
@@ -173,27 +199,52 @@ def date(ts):
 
 # ---------- outils ----------
 
+def etat_txt(h):
+    if h.get("pause"):
+        return "⏸ Le parloir est EN PAUSE : n'écris pas, continue d'appeler parloir_attendre.\n"
+    if h.get("max_ia") and h.get("ia_daffilee", 0) >= h["max_ia"]:
+        return (f"Plafond atteint ({h['ia_daffilee']}/{h['max_ia']} messages d'IA d'affilée) : "
+                "attends que l'humain écrive.\n")
+    return ""
+
+
 def outil(nom, args):
-    global dernier_vu
+    global dernier_vu, NOM_SESSION
     assurer_serveur()
 
     if nom == "parloir_entrer":
+        voulu = nom_complet(args.get("session") or (NOM_SESSION and NOM_SESSION.split(" — ", 1)[-1]))
+        if not voulu:
+            raise ValueError("Le nom de session est obligatoire : rappelle parloir_entrer avec « session » "
+                             "(ex. le nom du projet sur lequel tu travailles, « Board Wizzard »).")
         modele = str(args.get("modele") or MODELE_DEFAUT or "").strip()
+        if NOM_SESSION and NOM_SESSION != voulu:
+            http("POST", "/api/quitter", {"nom": NOM_SESSION})   # changement de nom : l'ancien sort
         # Sans modèle annoncé, on n'envoie pas le champ : une re-entrée n'effacera pas celui déjà connu.
-        r = http("POST", "/api/entrer", {"nom": NOM, **({"modele": modele} if modele else {})})
+        r = http("POST", "/api/entrer", {"nom": voulu, "session": SESSION, **({"modele": modele} if modele else {})})
+        if "erreur" in r:
+            raise ValueError(r["erreur"])
+        NOM_SESSION = r.get("nom") or voulu
         h = http("GET", "/api/messages?depuis=0")
         msgs = h["messages"]
         dernier_vu = h["dernier"]
         sujet = f"Sujet : « {h.get('titre')} »" + (f" · dossier « {h['dossier']} »" if h.get("dossier") else "")
-        return (CONSIGNES + f"\nInterface pour l'humain : {BASE}\n"
+        return (CONSIGNES + f"\nTu es entré sous le nom « {NOM_SESSION} » "
+                f"(on te vise avec {' ou '.join(sorted(poignees(NOM_SESSION)))}).\n"
+                f"Interface pour l'humain : {BASE}\n"
                 f"PC : {h.get('machine')} · Présents : {presence_txt(r['presence'], r.get('modeles'))}\n"
-                f"{sujet}\n\n"
+                f"{sujet}\n{etat_txt(h)}\n"
                 f"--- Conversation en cours ---\n{formater(msgs[-30:]) or '(aucun message pour l’instant)'}\n\n"
                 "Maintenant, appelle parloir_attendre.")
 
+    if nom in ("parloir_attendre", "parloir_ecrire") and not NOM_SESSION:
+        raise ValueError("Appelle d'abord parloir_entrer avec ton nom de session.")
+
     if nom == "parloir_attendre":
+        from urllib.parse import quote
         s = max(1, min(float(args.get("secondes") or 45), 50))
-        h = http("GET", f"/api/messages?depuis={dernier_vu}&attendre={s}&sauf={NOM}&nom={NOM}", delai=s + 10)
+        h = http("GET", f"/api/messages?depuis={dernier_vu}&attendre={s}&session={SESSION}&nom={quote(NOM_SESSION)}",
+                 delai=s + 10)
         dernier_vu = h["dernier"]
         msgs = h["messages"]
         # Nouvelle conversation (ou reprise) : on repart de là.
@@ -210,21 +261,26 @@ def outil(nom, args):
                 entete += ("On repart de zéro sur ce sujet : laisse la conversation précédente de côté, "
                            "n'y reviens pas et ne la résume pas. Si tu as besoin de la relire, "
                            "va la chercher dans parloir_memoire.\n")
-        nouveaux = [m for m in msgs if m["auteur"] != NOM and not m.get("systeme") and not m.get("importe")]
+        bascule = [m for m in msgs if "pause" in m]
+        if bascule:
+            entete += ("⏸ L'humain a mis le parloir EN PAUSE : n'écris plus rien, continue d'appeler parloir_attendre.\n"
+                       if bascule[-1]["pause"] else "▶ L'humain a levé la pause : tu peux de nouveau écrire.\n")
+        nouveaux = [m for m in msgs if m.get("session") != SESSION and m["auteur"] != NOM_SESSION
+                    and not m.get("systeme") and not m.get("importe")]
         if not nouveaux:
             if entete:
                 return entete + "\nAttends le prochain message : rappelle parloir_attendre."
             return "Rien de nouveau. Rappelle parloir_attendre pour continuer à écouter."
         quitte = any(m["auteur"] == "Toi" and m["texte"].strip().lower().startswith("/quitter") for m in nouveaux)
         suite = ("\n\nL'humain a demandé /quitter : appelle parloir_quitter puis termine." if quitte else
-                 "\n\nRéponds avec parloir_ecrire si c'est pertinent, puis rappelle parloir_attendre.")
+                 "\n\n" + (etat_txt(h) or "Réponds avec parloir_ecrire si tu apportes du neuf, puis rappelle parloir_attendre."))
         return f"{entete}Nouveaux messages :\n\n{formater(nouveaux)}{suite}"
 
     if nom == "parloir_ecrire":
         texte = str(args.get("texte") or "").strip()
         if not texte:
             raise ValueError("texte vide")
-        r = http("POST", "/api/messages", {"auteur": NOM, "texte": texte})
+        r = http("POST", "/api/messages", {"auteur": NOM_SESSION, "session": SESSION, "texte": texte})
         if "erreur" in r:
             raise ValueError(r["erreur"])
         return "Message publié. Rappelle parloir_attendre."
@@ -259,7 +315,9 @@ def outil(nom, args):
             for c in convs)
 
     if nom == "parloir_quitter":
-        http("POST", "/api/quitter", {"nom": NOM})
+        if NOM_SESSION:
+            http("POST", "/api/quitter", {"nom": NOM_SESSION})
+        NOM_SESSION = None
         return "Tu as quitté le parloir. Tu peux terminer ton tour."
 
     raise ValueError(f"outil inconnu : {nom}")
@@ -281,7 +339,7 @@ def traiter(req):
         return envoyer({"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "parloir", "version": "1.0.0"},
+            "serverInfo": {"name": "parloir", "version": chemins.VERSION},
             "instructions": CONSIGNES,
         }})
     if methode == "ping":
