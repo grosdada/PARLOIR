@@ -74,6 +74,17 @@ jobs:
           "Connecteur : $mcp"
           if ("$mcp" -notmatch '"parloir"') { throw "Le connecteur MCP ne répond pas" }
           Stop-Process -Id $p.Id -Force
+          Start-Sleep -Seconds 2
+          # Un exe qui en lance un autre puis se ferme (connecteur -> serveur, comme pour une mise à jour) :
+          # l'enfant doit survivre au départ du parent (bug « Failed to load Python DLL » vu à la mise à jour depuis la 1.0.0).
+          $appel = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' + "`n" +
+                   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"parloir_entrer","arguments":{"session":"CI"}}}'
+          $appel | dist\parloir-mcp.exe --nom Test | Out-Null
+          Start-Sleep -Seconds 8
+          $rep = Invoke-RestMethod http://127.0.0.1:7777/api/presence
+          "Serveur lancé par le connecteur, après sa fermeture : $($rep.machine)"
+          if (-not $rep.machine) { throw "Le serveur lancé par le connecteur ne survit pas" }
+          Get-Process Parloir -ErrorAction SilentlyContinue | Stop-Process -Force
           "Tout est bon."
 
       - uses: actions/upload-artifact@v4

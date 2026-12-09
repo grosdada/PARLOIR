@@ -44,3 +44,22 @@ def ecrire_config(modifs):
 
 def port():
     return int(os.environ.get("PARLOIR_PORT") or lire_config().get("port") or 7777)
+
+
+def env_propre(base=None):
+    """Environnement pour lancer un autre programme depuis Parloir.exe ou parloir-mcp.exe.
+
+    Un exe PyInstaller « onefile » transmet à ses enfants le chemin de son dossier temporaire
+    (_MEIxxxx). Si l'enfant est lui aussi un exe PyInstaller, il réutilise ce dossier… qui disparaît
+    quand le parent se ferme (« Failed to load Python DLL »). On efface donc ces traces.
+    """
+    e = dict(os.environ if base is None else base)
+    for k in list(e):
+        if k.startswith("_PYI_") or k in ("_MEIPASS2", "_PYI_ARCHIVE_FILE"):
+            del e[k]
+    e["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    for k in ("TCL_LIBRARY", "TK_LIBRARY", "SSL_CERT_FILE") if FIGE else ():
+        v = e.get(k, "")
+        if v and "_MEI" in v:
+            del e[k]
+    return e

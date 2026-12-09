@@ -49,7 +49,8 @@ def executer(cmd, delai=600, **kw):
     """Lance une commande sans ouvrir de fenêtre ; renvoie (code, sortie)."""
     try:
         r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=delai,
-                           creationflags=SANS_FENETRE, encoding="utf-8", errors="replace", **kw)
+                           creationflags=SANS_FENETRE, encoding="utf-8", errors="replace",
+                           **{"env": chemins.env_propre(), **kw})
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except FileNotFoundError:
         return 127, f"introuvable : {cmd[0]}"
@@ -309,7 +310,8 @@ def lancer_agent(nom):
         raise RuntimeError(f"Ouvre ton terminal et lance : {nom} \"{PHRASE}\"")
     chemins.DONNEES.mkdir(parents=True, exist_ok=True)
     # Une nouvelle fenêtre, avec la phrase déjà dite.
-    subprocess.Popen([exe, PHRASE], cwd=str(chemins.DONNEES), creationflags=NOUVELLE_CONSOLE)
+    subprocess.Popen([exe, PHRASE], cwd=str(chemins.DONNEES), creationflags=NOUVELLE_CONSOLE,
+                     env=chemins.env_propre())
     return {"ok": True}
 
 
@@ -337,7 +339,7 @@ def lancer_invite(cle_fournisseur, cle_api=None, modele=None, mention=None):
     if f["cle"] and not cles.get(cle_fournisseur):
         raise RuntimeError(f"Colle d'abord ta clé API {f['nom']}")
     arreter_invite(cle_fournisseur)
-    e = dict(os.environ)
+    e = chemins.env_propre()
     if f["cle"]:
         e[f["cle"]] = cles[cle_fournisseur]
     args = [cle_fournisseur, "--modele", modeles.get(cle_fournisseur) or f["modele"],
@@ -520,7 +522,8 @@ def _telecharger_et_relancer():
             ":fini\r\n"
             f'start "" "{cible}" --apres-maj\r\n'
             'del "%~f0"\r\n', encoding="utf-8")
-        subprocess.Popen(["cmd", "/c", str(script)], creationflags=SANS_FENETRE, close_fds=True)
+        subprocess.Popen(["cmd", "/c", str(script)], creationflags=SANS_FENETRE, close_fds=True,
+                         env=chemins.env_propre())
         _maj["progression"] = 100
         time.sleep(1.0)
         if arreter_serveur:

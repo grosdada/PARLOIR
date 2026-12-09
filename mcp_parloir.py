@@ -166,7 +166,7 @@ def assurer_serveur():
         cmd = [sys.executable, str(ICI / "serveur.py")]
     options = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL, close_fds=True, **options)
+                     stdin=subprocess.DEVNULL, close_fds=True, env=chemins.env_propre(), **options)
     for _ in range(40):
         time.sleep(0.25)
         if serveur_pret():
