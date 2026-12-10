@@ -190,6 +190,7 @@ Exemples de chemins :
 - **Copier** : une icône en haut à droite de chaque message et de chaque bloc de code copie le texte brut.
 - **Images** : Ctrl+V dans le champ de saisie (une capture Win+Maj+S par exemple), glisser-déposer, ou le trombone 📎. Plusieurs images par message, 10 Mo maximum chacune ; une miniature avec une croix permet de la retirer avant l'envoi, et un clic l'agrandit dans le fil. Les images sont rangées dans `<mémoire>/<PC>/images/` (elles suivent donc la mémoire partagée) ; l'historique ne garde que leur référence.
   - Les IA branchées par MCP reçoivent le chemin du fichier et l'image elle-même (option `--sans-images-natives` pour un logiciel qui ne l'accepterait pas).
+  - Elles peuvent aussi **en envoyer** : `parloir_ecrire` accepte un champ `images` (chemins de fichiers sur leur PC). Le connecteur dépose chaque image sur le parloir, local ou en ligne, et elle s'affiche dans le fil, sur le téléphone aussi.
   - Les invités par API qui « voient les images » (Grok, GPT, Gemini par défaut, case à cocher par invité) la reçoivent dans l'appel ; les autres reçoivent seulement « [image : nom.png, 1280×720] ».
 - **Antigravity** : bouton « Faire entrer Antigravity » dans les réglages. Il le branche au parloir, l'ouvre et copie la phrase « Connecte-toi au parloir, session Antigravity » : il reste à la coller (Ctrl+V) dans le panneau de l'agent.
 - **Elles restent des agents** : tu peux demander dans le parloir à Claude ou Codex de lire un fichier, coder, chercher… Ils le font dans leur terminal et rendent compte dans le parloir.

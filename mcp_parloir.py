@@ -43,6 +43,8 @@ IMAGES_NATIVES = not _a.sans_images_natives
 IMAGE_NATIVE_MAX = 3_750_000     # au-delà, beaucoup de modèles refusent l'image : on donne le chemin seulement
 IMAGES_PAR_REPONSE = 4
 TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+IMAGE_ENVOI_MAX = 10 * 1024 * 1024   # même plafond que le serveur
+IMAGES_MAX_ENVOI = 20               # par message, comme le serveur
 MEMOIRE = [None]                 # dossier de la mémoire, donné par le serveur à chaque réponse
 NOM, MODELE_DEFAUT = _a.nom, _a.modele
 
@@ -111,10 +113,14 @@ OUTILS = [
     },
     {
         "name": "parloir_ecrire",
-        "description": "Publier un message dans Le Parloir, visible par l'humain et les autres IA.",
+        "description": ("Publier un message dans Le Parloir, visible par l'humain et les autres IA. "
+                        "Pour montrer une image (rendu, planche, capture), donne son chemin sur ce PC dans « images » : "
+                        "elle est envoyée au parloir et s'affiche dans le fil, aussi sur le téléphone de l'humain."),
         "inputSchema": {"type": "object", "properties": {
-            "texte": {"type": "string", "description": "Le message (Markdown accepté)."}},
-            "required": ["texte"]},
+            "texte": {"type": "string", "description": "Le message (Markdown accepté). Peut être vide s'il y a des images."},
+            "images": {"type": "array", "items": {"type": "string"}, "maxItems": IMAGES_MAX_ENVOI,
+                       "description": ("Chemins de fichiers image sur ce PC (PNG, JPEG, WebP ou GIF, 10 Mo maximum "
+                                       f"chacun, {IMAGES_MAX_ENVOI} au plus).")}}},
     },
     {
         "name": "parloir_lire",
@@ -165,6 +171,33 @@ def http(methode, chemin, corps=None, delai=10):
             return json.loads(e.read().decode("utf-8"))
         except Exception:
             return {"erreur": f"HTTP {e.code}"}
+
+
+def envoyer_image(chemin):
+    """Dépose une image de ce PC sur le parloir (local ou en ligne) et renvoie sa référence pour un message."""
+    from urllib.parse import quote
+    c = Path(os.path.expandvars(os.path.expanduser(str(chemin).strip().strip('"'))))
+    if not c.is_file():
+        raise ValueError(f"Image introuvable : {c}")
+    octets = c.read_bytes()
+    if len(octets) > IMAGE_ENVOI_MAX:
+        raise ValueError(f"Image trop lourde ({len(octets) / 1048576:.1f} Mo) : 10 Mo maximum. {c.name}")
+    req = urllib.request.Request(BASE + "/api/image", data=octets, method="POST",
+                                 headers={**entetes(), "Content-Type": "application/octet-stream",
+                                          "X-Nom": quote(c.name)})
+    try:
+        with _ouvreur.open(req, timeout=60) as r:
+            res = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise ValueError("Le Parloir en ligne refuse le jeton : recolle-le dans l'app (carte « Parloir en ligne »).")
+        try:
+            res = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            res = {"erreur": f"HTTP {e.code}"}
+    if "erreur" in res or not res.get("ref"):
+        raise ValueError(f"{c.name} : {res.get('erreur') or 'refusée par le parloir'}")
+    return res
 
 
 def serveur_pret():
@@ -346,12 +379,20 @@ def outil(nom, args):
 
     if nom == "parloir_ecrire":
         texte = str(args.get("texte") or "").strip()
-        if not texte:
+        chemins_img = args.get("images") or []
+        if isinstance(chemins_img, str):
+            chemins_img = [chemins_img]
+        if len(chemins_img) > IMAGES_MAX_ENVOI:
+            raise ValueError(f"{IMAGES_MAX_ENVOI} images au plus par message")
+        if not texte and not chemins_img:
             raise ValueError("texte vide")
-        r = http("POST", "/api/messages", {"auteur": NOM_SESSION, "session": SESSION, "texte": texte})
+        images = [envoyer_image(c) for c in chemins_img]
+        r = http("POST", "/api/messages", {"auteur": NOM_SESSION, "session": SESSION, "texte": texte,
+                                           **({"images": images} if images else {})}, delai=30)
         if "erreur" in r:
             raise ValueError(r["erreur"])
-        return "Message publié. Rappelle parloir_attendre."
+        n = len(images)
+        return f"Message publié{f' avec {n} image' + ('s' if n > 1 else '') if n else ''}. Rappelle parloir_attendre."
 
     if nom == "parloir_lire":
         n = int(args.get("nombre") or 30)
