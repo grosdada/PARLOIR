@@ -235,15 +235,35 @@ def chemin_image(img):
         return Path(MEMOIRE[0]) / img["ref"] if MEMOIRE[0] else None
     from urllib.parse import quote
     cache = chemins.DONNEES / "images-en-ligne" / img["ref"]
-    if not cache.exists():
-        try:
-            req = urllib.request.Request(f"{BASE}/api/image?f={quote(img['ref'])}", headers=entetes())
-            with _ouvreur.open(req, timeout=30) as r:
-                octets = r.read()
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(octets)
-        except Exception:
+    try:
+        if cache.stat().st_size > 0:
+            return cache
+    except OSError:
+        pass
+    # Plusieurs IA du même PC peuvent télécharger la même image en même temps : chacune écrit
+    # dans son propre fichier temporaire, puis la première qui a fini le met en place d'un coup.
+    # Une image en place n'est plus jamais réécrite : personne ne lit une image à moitié écrite.
+    tmp = cache.with_name(f"{cache.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        req = urllib.request.Request(f"{BASE}/api/image?f={quote(img['ref'])}", headers=entetes())
+        with _ouvreur.open(req, timeout=30) as r:
+            octets = r.read()
+        if not octets:
             return None
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(octets)
+        try:
+            os.rename(tmp, cache)   # sous Windows, échoue si une autre IA l'a déjà posée
+        except FileExistsError:
+            if cache.stat().st_size == 0:   # image vide laissée par une ancienne version
+                os.replace(tmp, cache)
+    except Exception:
+        return None
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
     return cache
 
 
@@ -263,7 +283,7 @@ def blocs_images(msgs):
     for i in imgs:
         c = chemin_image(i)
         try:
-            if c and c.stat().st_size <= IMAGE_NATIVE_MAX:
+            if c and 0 < c.stat().st_size <= IMAGE_NATIVE_MAX:
                 blocs.append({"type": "image", "data": base64.b64encode(c.read_bytes()).decode("ascii"),
                               "mimeType": TYPES.get(c.suffix[1:], "image/png")})
         except OSError:
